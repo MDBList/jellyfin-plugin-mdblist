@@ -1,7 +1,7 @@
 ---
 name: "MDBList"
 guid: "cbca79d7-ecde-4030-833c-3862f3c3a737"
-version: "1.0.0.21"
+version: "1.0.0.22"
 targetAbi: "10.11.0.0"
 framework: "net9.0"
 overview: "Two-way sync of watched status and ratings, plus collection sync, against MDBList"
@@ -15,6 +15,15 @@ owner: "linaspurinis"
 artifacts:
 - "Jellyfin.Plugin.MDBList.dll"
 changelog: >
+  1.0.0.22: Fixed a misnamed multi-episode file (e.g. "S01E06-E4079526")
+  making sync push millions of non-existent watched episodes to MDBList,
+  stalling the first sync for hours. A range wider than 10 episodes is now
+  synced as a single episode, with a warning naming the file. Phantom
+  episodes an earlier version left in the sync state are cleaned up on the
+  next sync, without sending anything to MDBList. Thanks to tmathura for
+  the report (MDBList/emby-plugin-mdblist#8).
+
+
   1.0.0.21: Fixed the scrobble start not being sent when a client starts
   playback from the beginning without reporting a position, which left
   MDBList unaware of the playback for up to 15 minutes. Pre-rolls (cinema
