@@ -20,20 +20,48 @@ namespace Jellyfin.Plugin.MDBList.Library;
 internal static class UserDataWriter
 {
     /// <summary>
-    /// Saves <paramref name="userData"/> with reason Import, logging and
-    /// skipping the item if Jellyfin can't save it.
+    /// Loads a freshly hydrated <see cref="BaseItem"/> directly from Jellyfin's
+    /// item repository instead of <see cref="ILibraryManager.GetItemById(Guid)"/>.
+    /// On Jellyfin 12+, <see cref="IUserDataManager.GetUserData(User, BaseItem)"/>
+    /// reads <c>item.UserData</c> off the passed-in instance, and
+    /// <see cref="IUserDataManager.SaveUserData(User, BaseItem, UserItemData, UserDataSaveReason, CancellationToken)"/>
+    /// refreshes <c>item.UserData</c> only on that instance -- not on any copy
+    /// cached in <c>LibraryManager</c>. Reading from a cached item before
+    /// mutating and saving can therefore overwrite newer watch state or ratings
+    /// with a stale snapshot.
     /// </summary>
+    /// <param name="libraryManager">Jellyfin's library manager.</param>
+    /// <param name="itemId">The item id to retrieve.</param>
+    /// <returns>A freshly hydrated item, or <c>null</c> if the item no longer exists.</returns>
+    public static BaseItem? RetrieveFreshItem(ILibraryManager libraryManager, Guid itemId)
+    {
+        if (itemId == Guid.Empty)
+        {
+            return null;
+        }
+
+        return libraryManager.RetrieveItem(itemId);
+    }
+
+    /// <summary>
+    /// Saves <paramref name="userData"/> with reason Import, logging and
+    /// skipping the item if Jellyfin can't save it. On success, re-registers
+    /// the freshly saved <paramref name="item"/> so Jellyfin's item cache does
+    /// not retain a stale <c>UserData</c> copy.
+    /// </summary>
+    /// <param name="libraryManager">Jellyfin's library manager.</param>
     /// <param name="userDataManager">Jellyfin's user data manager.</param>
     /// <param name="logger">Where to log an item that couldn't be saved.</param>
     /// <param name="user">The user.</param>
     /// <param name="item">The item.</param>
     /// <param name="userData">The user data to save.</param>
     /// <returns>True if saved.</returns>
-    public static bool TrySave(IUserDataManager userDataManager, ILogger logger, User user, BaseItem item, UserItemData userData)
+    public static bool TrySave(ILibraryManager libraryManager, IUserDataManager userDataManager, ILogger logger, User user, BaseItem item, UserItemData userData)
     {
         try
         {
             userDataManager.SaveUserData(user, item, userData, UserDataSaveReason.Import, CancellationToken.None);
+            libraryManager.RegisterItem(item);
             return true;
         }
         catch (InvalidOperationException ex) when (ex is not ObjectDisposedException)
