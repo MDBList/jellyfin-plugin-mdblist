@@ -45,23 +45,19 @@ internal static class UserDataWriter
 
     /// <summary>
     /// Saves <paramref name="userData"/> with reason Import, logging and
-    /// skipping the item if Jellyfin can't save it. On success, re-registers
-    /// the freshly saved <paramref name="item"/> so Jellyfin's item cache does
-    /// not retain a stale <c>UserData</c> copy.
+    /// skipping the item if Jellyfin can't save it.
     /// </summary>
-    /// <param name="libraryManager">Jellyfin's library manager.</param>
     /// <param name="userDataManager">Jellyfin's user data manager.</param>
     /// <param name="logger">Where to log an item that couldn't be saved.</param>
     /// <param name="user">The user.</param>
     /// <param name="item">The item.</param>
     /// <param name="userData">The user data to save.</param>
     /// <returns>True if saved.</returns>
-    public static bool TrySave(ILibraryManager libraryManager, IUserDataManager userDataManager, ILogger logger, User user, BaseItem item, UserItemData userData)
+    public static bool TrySave(IUserDataManager userDataManager, ILogger logger, User user, BaseItem item, UserItemData userData)
     {
         try
         {
             userDataManager.SaveUserData(user, item, userData, UserDataSaveReason.Import, CancellationToken.None);
-            libraryManager.RegisterItem(item);
             return true;
         }
         catch (InvalidOperationException ex) when (ex is not ObjectDisposedException)

@@ -178,7 +178,12 @@ public class LiveSyncService
             var user = _userManager.GetUserById(userId);
             if (user is not null)
             {
-                var freshItem = UserDataWriter.RetrieveFreshItem(_libraryManager, item.Id) ?? item;
+                var freshItem = UserDataWriter.RetrieveFreshItem(_libraryManager, item.Id);
+                if (freshItem is null)
+                {
+                    return;
+                }
+
                 userData = _userDataManager.GetUserData(user, freshItem) ?? userData;
             }
         }
@@ -250,6 +255,11 @@ public class LiveSyncService
         // The current data, which can be Jellyfin's cached instance -- and the
         // same object as userData
         var data = _userDataManager.GetUserData(user, freshItem) ?? userData;
+        if (!IsPlayedToCompletion(data.Played, data.PlaybackPositionTicks))
+        {
+            return data;
+        }
+
         var startedAt = data.LastPlayedDate;
 
         // Whole seconds, MDBList's precision, so the stored value and the
@@ -259,7 +269,7 @@ public class LiveSyncService
         // Saved as Import, which this service ignores above, so it doesn't
         // come back here as another push. If Jellyfin can't save it (logged),
         // the start time is put back and pushed, as before.
-        if (!UserDataWriter.TrySave(_libraryManager, _userDataManager, _logger, user, freshItem, data))
+        if (!UserDataWriter.TrySave(_userDataManager, _logger, user, freshItem, data))
         {
             data.LastPlayedDate = startedAt;
             return data;
