@@ -680,14 +680,22 @@ public class WatchedSync
             && localTs.Value.Ticks / TimeSpan.TicksPerSecond == remoteTs.Value.Ticks / TimeSpan.TicksPerSecond;
     }
 
+    /// <summary>
+    /// Updates an item's watched state using a freshly retrieved item instance.
+    /// </summary>
+    /// <param name="user">The Jellyfin user.</param>
+    /// <param name="itemId">The item id to update.</param>
+    /// <param name="played">Whether the item is played.</param>
+    /// <param name="playCount">The play count to record.</param>
+    /// <param name="lastPlayedDate">The last played timestamp, if any.</param>
     /// <returns>Whether it saved, and the item's LastPlayedDate as Jellyfin stored it, read back after saving.</returns>
-    private (bool Saved, DateTime? LastPlayedDate) SetWatched(User user, Guid itemId, bool played, int playCount, DateTime? lastPlayedDate)
+    internal (bool Saved, DateTime? LastPlayedDate) SetWatched(User user, Guid itemId, bool played, int playCount, DateTime? lastPlayedDate)
     {
         // Gone since the snapshot (deleted, or replaced by an upgrade under a
         // new id): nothing was written, so not saved -- recording its key as
         // synced would let a later push remove the watch from MDBList for a
         // replacement item that was never marked watched
-        var item = _libraryManager.GetItemById(itemId);
+        var item = UserDataWriter.RetrieveFreshItem(_libraryManager, itemId);
         if (item is null)
         {
             _logger.LogDebug("MDBList Sync: watched pull skipped item {ItemId} - no longer in the library", itemId);
@@ -709,7 +717,7 @@ public class WatchedSync
             userData.LastPlayedDate = lastPlayedDate;
         }
 
-        if (!UserDataWriter.TrySave(_userDataManager, _logger, user, item, userData))
+        if (!UserDataWriter.TrySave(_libraryManager, _userDataManager, _logger, user, item, userData))
         {
             (userData.Played, userData.PlayCount, userData.LastPlayedDate) = (oldPlayed, oldPlayCount, oldLastPlayed);
             return (false, lastPlayedDate);

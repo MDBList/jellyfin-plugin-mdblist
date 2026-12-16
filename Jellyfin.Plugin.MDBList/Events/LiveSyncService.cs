@@ -40,6 +40,7 @@ public class LiveSyncService
     private static readonly TimeSpan LockWaitTimeout = TimeSpan.FromMinutes(30);
 
     private readonly IUserManager _userManager;
+    private readonly ILibraryManager _libraryManager;
     private readonly IUserDataManager _userDataManager;
     private readonly OAuthService _oauthService;
     private readonly WatchedSync _watchedSync;
@@ -51,6 +52,7 @@ public class LiveSyncService
     /// Initializes a new instance of the <see cref="LiveSyncService"/> class.
     /// </summary>
     /// <param name="userManager">Instance of the <see cref="IUserManager"/> interface.</param>
+    /// <param name="libraryManager">Instance of the <see cref="ILibraryManager"/> interface.</param>
     /// <param name="userDataManager">Instance of the <see cref="IUserDataManager"/> interface.</param>
     /// <param name="oauthService">Instance of the <see cref="OAuthService"/>.</param>
     /// <param name="watchedSync">Instance of the <see cref="WatchedSync"/>.</param>
@@ -59,6 +61,7 @@ public class LiveSyncService
     /// <param name="logger">Instance of the <see cref="ILogger{LiveSyncService}"/> interface.</param>
     public LiveSyncService(
         IUserManager userManager,
+        ILibraryManager libraryManager,
         IUserDataManager userDataManager,
         OAuthService oauthService,
         WatchedSync watchedSync,
@@ -67,6 +70,7 @@ public class LiveSyncService
         ILogger<LiveSyncService> logger)
     {
         _userManager = userManager;
+        _libraryManager = libraryManager;
         _userDataManager = userDataManager;
         _oauthService = oauthService;
         _watchedSync = watchedSync;
@@ -168,9 +172,15 @@ public class LiveSyncService
             }
 
             // The item may have changed again while waiting (e.g. toggled
-            // twice) -- push its current state, not this event's
+            // twice or updated by the sync that held the lock) -- retrieve a
+            // fresh instance so Jellyfin 12+ doesn't serve stale UserData off
+            // the event's pre-wait BaseItem.
             var user = _userManager.GetUserById(userId);
-            userData = (user is null ? null : _userDataManager.GetUserData(user, item)) ?? userData;
+            if (user is not null)
+            {
+                var freshItem = UserDataWriter.RetrieveFreshItem(_libraryManager, item.Id) ?? item;
+                userData = _userDataManager.GetUserData(user, freshItem) ?? userData;
+            }
         }
 
         using var heldLock = handle;
@@ -221,7 +231,7 @@ public class LiveSyncService
     /// <param name="userData">The item's user data as saved.</param>
     /// <param name="finishedAt">When the playback finished.</param>
     /// <returns>The item's user data with the finish time, as Jellyfin stored it.</returns>
-    private UserItemData StampFinishedAt(Guid userId, BaseItem item, UserItemData userData, DateTime finishedAt)
+    internal UserItemData StampFinishedAt(Guid userId, BaseItem item, UserItemData userData, DateTime finishedAt)
     {
         var user = _userManager.GetUserById(userId);
         if (user is null)
@@ -229,9 +239,17 @@ public class LiveSyncService
             return userData;
         }
 
+        // Retrieve a fresh item so we merge LastPlayedDate onto current DB
+        // state rather than a stale BaseItem copy (Jellyfin 12+).
+        var freshItem = UserDataWriter.RetrieveFreshItem(_libraryManager, item.Id);
+        if (freshItem is null)
+        {
+            return userData;
+        }
+
         // The current data, which can be Jellyfin's cached instance -- and the
         // same object as userData
-        var data = _userDataManager.GetUserData(user, item) ?? userData;
+        var data = _userDataManager.GetUserData(user, freshItem) ?? userData;
         var startedAt = data.LastPlayedDate;
 
         // Whole seconds, MDBList's precision, so the stored value and the
@@ -241,13 +259,13 @@ public class LiveSyncService
         // Saved as Import, which this service ignores above, so it doesn't
         // come back here as another push. If Jellyfin can't save it (logged),
         // the start time is put back and pushed, as before.
-        if (!UserDataWriter.TrySave(_userDataManager, _logger, user, item, data))
+        if (!UserDataWriter.TrySave(_libraryManager, _userDataManager, _logger, user, freshItem, data))
         {
             data.LastPlayedDate = startedAt;
             return data;
         }
 
-        return _userDataManager.GetUserData(user, item) ?? data;
+        return _userDataManager.GetUserData(user, freshItem) ?? data;
     }
 
     private static SnapshotItem? BuildRecord(BaseItem item, UserItemData userData)

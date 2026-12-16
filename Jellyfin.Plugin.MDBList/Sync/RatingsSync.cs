@@ -375,11 +375,11 @@ public class RatingsSync
         changes.Removed.Clear();
     }
 
-    private bool SetRating(User user, Guid itemId, int rating)
+    internal bool SetRating(User user, Guid itemId, int rating)
     {
         // Gone since the snapshot: nothing was written, so not saved -- see
         // WatchedSync.SetWatched
-        var item = _libraryManager.GetItemById(itemId);
+        var item = UserDataWriter.RetrieveFreshItem(_libraryManager, itemId);
         if (item is null)
         {
             _logger.LogDebug("MDBList Sync: ratings pull skipped item {ItemId} - no longer in the library", itemId);
@@ -394,7 +394,7 @@ public class RatingsSync
         var oldRating = userData.Rating;
         userData.Rating = rating > 0 ? rating : null;
 
-        if (!UserDataWriter.TrySave(_userDataManager, _logger, user, item, userData))
+        if (!UserDataWriter.TrySave(_libraryManager, _userDataManager, _logger, user, item, userData))
         {
             userData.Rating = oldRating;
             return false;
