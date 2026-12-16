@@ -678,10 +678,18 @@ public class WatchedSync
             && localTs.Value.Ticks / TimeSpan.TicksPerSecond == remoteTs.Value.Ticks / TimeSpan.TicksPerSecond;
     }
 
+    /// <summary>
+    /// Updates an item's watched state using a freshly retrieved item instance.
+    /// </summary>
+    /// <param name="user">The Jellyfin user.</param>
+    /// <param name="itemId">The item id to update.</param>
+    /// <param name="played">Whether the item is played.</param>
+    /// <param name="playCount">The play count to record.</param>
+    /// <param name="lastPlayedDate">The last played timestamp, if any.</param>
     /// <returns>Whether it saved (a missing item counts as saved, as before), and the item's LastPlayedDate as Jellyfin stored it, read back after saving.</returns>
-    private (bool Saved, DateTime? LastPlayedDate) SetWatched(User user, Guid itemId, bool played, int playCount, DateTime? lastPlayedDate)
+    internal (bool Saved, DateTime? LastPlayedDate) SetWatched(User user, Guid itemId, bool played, int playCount, DateTime? lastPlayedDate)
     {
-        var item = _libraryManager.GetItemById(itemId);
+        var item = UserDataWriter.RetrieveFreshItem(_libraryManager, itemId);
         if (item is null)
         {
             return (true, lastPlayedDate);

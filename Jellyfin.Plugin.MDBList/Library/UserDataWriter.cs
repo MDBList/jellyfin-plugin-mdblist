@@ -20,6 +20,30 @@ namespace Jellyfin.Plugin.MDBList.Library;
 internal static class UserDataWriter
 {
     /// <summary>
+    /// Loads a freshly hydrated <see cref="BaseItem"/> directly from Jellyfin's
+    /// item repository instead of <see cref="ILibraryManager.GetItemById(Guid)"/>.
+    /// On Jellyfin 12+, <see cref="IUserDataManager.GetUserData(User, BaseItem)"/>
+    /// reads <c>item.UserData</c> off the passed-in instance, and
+    /// <see cref="IUserDataManager.SaveUserData(User, BaseItem, UserItemData, UserDataSaveReason, CancellationToken)"/>
+    /// refreshes <c>item.UserData</c> only on that instance -- not on any copy
+    /// cached in <c>LibraryManager</c>. Reading from a cached item before
+    /// mutating and saving can therefore overwrite newer watch state or ratings
+    /// with a stale snapshot.
+    /// </summary>
+    /// <param name="libraryManager">Jellyfin's library manager.</param>
+    /// <param name="itemId">The item id to retrieve.</param>
+    /// <returns>A freshly hydrated item, or <c>null</c> if the item no longer exists.</returns>
+    public static BaseItem? RetrieveFreshItem(ILibraryManager libraryManager, Guid itemId)
+    {
+        if (itemId == Guid.Empty)
+        {
+            return null;
+        }
+
+        return libraryManager.RetrieveItem(itemId);
+    }
+
+    /// <summary>
     /// Saves <paramref name="userData"/> with reason Import, logging and
     /// skipping the item if Jellyfin can't save it.
     /// </summary>

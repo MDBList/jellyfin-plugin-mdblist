@@ -374,9 +374,9 @@ public class RatingsSync
         changes.Removed.Clear();
     }
 
-    private bool SetRating(User user, Guid itemId, int rating)
+    internal bool SetRating(User user, Guid itemId, int rating)
     {
-        var item = _libraryManager.GetItemById(itemId);
+        var item = UserDataWriter.RetrieveFreshItem(_libraryManager, itemId);
         if (item is null)
         {
             return true;
