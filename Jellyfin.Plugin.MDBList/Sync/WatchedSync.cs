@@ -710,7 +710,7 @@ public class WatchedSync
             userData.LastPlayedDate = lastPlayedDate;
         }
 
-        if (!UserDataWriter.TrySave(_libraryManager, _userDataManager, _logger, user, item, userData))
+        if (!UserDataWriter.TrySave(_userDataManager, _logger, user, item, userData))
         {
             (userData.Played, userData.PlayCount, userData.LastPlayedDate) = (oldPlayed, oldPlayCount, oldLastPlayed);
             return (false, lastPlayedDate);

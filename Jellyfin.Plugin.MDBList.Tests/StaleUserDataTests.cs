@@ -18,8 +18,8 @@ namespace Jellyfin.Plugin.MDBList.Tests;
 /// Regression tests for Jellyfin 12's stale cached <see cref="BaseItem"/>
 /// <c>UserData</c> bug: writes must load a fresh item via
 /// <see cref="ILibraryManager.RetrieveItem(Guid)"/> rather than
-/// <see cref="ILibraryManager.GetItemById(Guid)"/>, and re-register the saved
-/// item so <c>LibraryManager</c>'s cache stays current.
+/// <see cref="ILibraryManager.GetItemById(Guid)"/>, without mutating
+/// Jellyfin's item cache.
 /// </summary>
 public class StaleUserDataTests
 {
@@ -55,15 +55,7 @@ public class StaleUserDataTests
             Rating = null,
         });
 
-        var ratingsSync = new RatingsSync(
-            null!,
-            null!,
-            null!,
-            env.LibraryManager,
-            env.UserDataManager,
-            NullLogger<RatingsSync>.Instance);
-
-        var saved = ratingsSync.SetRating(user, itemId, 8);
+        var saved = CreateRatingsSync(env).SetRating(user, itemId, 8);
 
         Assert.True(saved);
         Assert.Equal(0, env.GetItemByIdCalls);
@@ -75,7 +67,30 @@ public class StaleUserDataTests
         Assert.Equal(1, env.LastSavedUserData.PlayCount);
         Assert.Equal(0, env.LastSavedUserData.PlaybackPositionTicks);
         Assert.Equal(CompletedTime, env.LastSavedUserData.LastPlayedDate);
-        Assert.Same(freshDbItem, env.LastRegisteredItem);
+    }
+
+    [Fact]
+    public void SetRating_UnrateMapsZeroToNullOnFreshItem()
+    {
+        var itemId = Guid.NewGuid();
+        var user = CreateUser();
+        var freshDbItem = CreateMovie(itemId, "Sample Movie");
+
+        var env = new FakeJellyfinEnv(user, itemId, freshDbItem, freshDbItem);
+        env.SetInstanceUserData(freshDbItem, new UserItemData
+        {
+            Key = itemId.ToString("N"),
+            Played = true,
+            PlayCount = 1,
+            Rating = 8,
+        });
+
+        var saved = CreateRatingsSync(env).SetRating(user, itemId, 0);
+
+        Assert.True(saved);
+        Assert.NotNull(env.LastSavedUserData);
+        Assert.Null(env.LastSavedUserData!.Rating);
+        Assert.True(env.LastSavedUserData.Played);
     }
 
     [Fact]
@@ -104,15 +119,7 @@ public class StaleUserDataTests
             IsFavorite = true,
         });
 
-        var watchedSync = new WatchedSync(
-            null!,
-            null!,
-            null!,
-            env.LibraryManager,
-            env.UserDataManager,
-            NullLogger<WatchedSync>.Instance);
-
-        var (saved, savedDate) = watchedSync.SetWatched(user, itemId, played: true, playCount: 1, lastPlayedDate: CompletedTime);
+        var (saved, savedDate) = CreateWatchedSync(env).SetWatched(user, itemId, played: true, playCount: 1, lastPlayedDate: CompletedTime);
 
         Assert.True(saved);
         Assert.Equal(CompletedTime, savedDate);
@@ -125,7 +132,34 @@ public class StaleUserDataTests
         Assert.Equal(CompletedTime, env.LastSavedUserData.LastPlayedDate);
         Assert.Equal(9, env.LastSavedUserData.Rating);
         Assert.True(env.LastSavedUserData.IsFavorite);
-        Assert.Same(freshDbItem, env.LastRegisteredItem);
+    }
+
+    [Fact]
+    public void SetWatched_WhenSaveThrowsInvalidOperation_RestoresFields()
+    {
+        var itemId = Guid.NewGuid();
+        var user = CreateUser();
+        var freshDbItem = CreateMovie(itemId, "Sample Movie");
+
+        var env = new FakeJellyfinEnv(user, itemId, freshDbItem, freshDbItem)
+        {
+            ThrowOnSave = new InvalidOperationException("duplicate key"),
+        };
+        var existingData = new UserItemData
+        {
+            Key = itemId.ToString("N"),
+            Played = false,
+            PlayCount = 0,
+            LastPlayedDate = MidPlaybackTime,
+        };
+        env.SetInstanceUserData(freshDbItem, existingData);
+
+        var (saved, _) = CreateWatchedSync(env).SetWatched(user, itemId, played: true, playCount: 1, lastPlayedDate: CompletedTime);
+
+        Assert.False(saved);
+        Assert.False(existingData.Played);
+        Assert.Equal(0, existingData.PlayCount);
+        Assert.Equal(MidPlaybackTime, existingData.LastPlayedDate);
     }
 
     [Fact]
@@ -157,17 +191,7 @@ public class StaleUserDataTests
             Rating = 8,
         });
 
-        var liveSync = new LiveSyncService(
-            env.UserManager,
-            env.LibraryManager,
-            env.UserDataManager,
-            null!,
-            null!,
-            null!,
-            null!,
-            NullLogger<LiveSyncService>.Instance);
-
-        var result = liveSync.StampFinishedAt(user.Id, eventItem, eventUserData, FinishedAtTime);
+        var result = CreateLiveSync(env).StampFinishedAt(user.Id, eventItem, eventUserData, FinishedAtTime);
 
         var expectedTruncated = new DateTime(2026, 12, 10, 4, 15, 30, DateTimeKind.Utc);
         Assert.Equal(0, env.GetItemByIdCalls);
@@ -175,11 +199,44 @@ public class StaleUserDataTests
         Assert.Same(freshDbItem, env.LastSavedItem);
         Assert.Equal(expectedTruncated, result.LastPlayedDate);
         Assert.Equal(8, result.Rating);
-        Assert.Same(freshDbItem, env.LastRegisteredItem);
     }
 
     [Fact]
-    public void SetRating_WhenSaveThrowsInvalidOperation_RestoresRatingAndSkipsRegisterItem()
+    public void StampFinishedAt_WhenFreshItemNoLongerPlayedToCompletion_SkipsSave()
+    {
+        var itemId = Guid.NewGuid();
+        var user = CreateUser();
+        var eventItem = CreateMovie(itemId, "Sample Movie");
+        var freshDbItem = CreateMovie(itemId, "Sample Movie");
+
+        var env = new FakeJellyfinEnv(user, itemId, eventItem, freshDbItem);
+        var eventUserData = new UserItemData
+        {
+            Key = itemId.ToString("N"),
+            Played = true,
+            PlayCount = 1,
+            PlaybackPositionTicks = 0,
+            LastPlayedDate = MidPlaybackTime,
+        };
+        env.SetInstanceUserData(eventItem, eventUserData);
+        env.SetInstanceUserData(freshDbItem, new UserItemData
+        {
+            Key = itemId.ToString("N"),
+            Played = false,
+            PlayCount = 0,
+            PlaybackPositionTicks = 0,
+            LastPlayedDate = MidPlaybackTime,
+        });
+
+        var result = CreateLiveSync(env).StampFinishedAt(user.Id, eventItem, eventUserData, FinishedAtTime);
+
+        Assert.Null(env.LastSavedItem);
+        Assert.False(result.Played);
+        Assert.Equal(MidPlaybackTime, result.LastPlayedDate);
+    }
+
+    [Fact]
+    public void SetRating_WhenSaveThrowsInvalidOperation_RestoresRating()
     {
         var itemId = Guid.NewGuid();
         var user = CreateUser();
@@ -198,19 +255,10 @@ public class StaleUserDataTests
         };
         env.SetInstanceUserData(freshDbItem, existingData);
 
-        var ratingsSync = new RatingsSync(
-            null!,
-            null!,
-            null!,
-            env.LibraryManager,
-            env.UserDataManager,
-            NullLogger<RatingsSync>.Instance);
-
-        var saved = ratingsSync.SetRating(user, itemId, 9);
+        var saved = CreateRatingsSync(env).SetRating(user, itemId, 9);
 
         Assert.False(saved);
         Assert.Equal(7, existingData.Rating);
-        Assert.Null(env.LastRegisteredItem);
     }
 
     [Fact]
@@ -232,19 +280,45 @@ public class StaleUserDataTests
         var user = CreateUser();
         var env = new FakeJellyfinEnv(user, itemId, null, null);
 
-        var ratingsSync = new RatingsSync(
+        var saved = CreateRatingsSync(env).SetRating(user, itemId, 8);
+
+        Assert.True(saved);
+        Assert.Null(env.LastSavedItem);
+    }
+
+    private static RatingsSync CreateRatingsSync(FakeJellyfinEnv env)
+    {
+        return new RatingsSync(
             null!,
             null!,
             null!,
             env.LibraryManager,
             env.UserDataManager,
             NullLogger<RatingsSync>.Instance);
+    }
 
-        var saved = ratingsSync.SetRating(user, itemId, 8);
+    private static WatchedSync CreateWatchedSync(FakeJellyfinEnv env)
+    {
+        return new WatchedSync(
+            null!,
+            null!,
+            null!,
+            env.LibraryManager,
+            env.UserDataManager,
+            NullLogger<WatchedSync>.Instance);
+    }
 
-        Assert.True(saved);
-        Assert.Null(env.LastSavedItem);
-        Assert.Null(env.LastRegisteredItem);
+    private static LiveSyncService CreateLiveSync(FakeJellyfinEnv env)
+    {
+        return new LiveSyncService(
+            env.UserManager,
+            env.LibraryManager,
+            env.UserDataManager,
+            null!,
+            null!,
+            null!,
+            null!,
+            NullLogger<LiveSyncService>.Instance);
     }
 
     private static User CreateUser()
@@ -272,26 +346,22 @@ public class StaleUserDataTests
     private sealed class FakeJellyfinEnv
     {
         private readonly Dictionary<BaseItem, UserItemData> _userDataByInstance = new(ReferenceEqualityComparer.Instance);
+        private readonly User _testUser;
+        private readonly Guid _itemId;
+        private readonly BaseItem? _cachedItem;
+        private readonly BaseItem? _freshItem;
 
         public FakeJellyfinEnv(User user, Guid itemId, BaseItem? cachedItem, BaseItem? freshItem)
         {
-            TestUser = user;
-            ItemId = itemId;
-            CachedItem = cachedItem;
-            FreshItem = freshItem;
+            _testUser = user;
+            _itemId = itemId;
+            _cachedItem = cachedItem;
+            _freshItem = freshItem;
 
             LibraryManager = CallbackProxy<ILibraryManager>.Create(InvokeLibraryManager);
             UserDataManager = CallbackProxy<IUserDataManager>.Create(InvokeUserDataManager);
             UserManager = CallbackProxy<IUserManager>.Create(InvokeUserManager);
         }
-
-        public User TestUser { get; }
-
-        public Guid ItemId { get; }
-
-        public BaseItem? CachedItem { get; }
-
-        public BaseItem? FreshItem { get; }
 
         public ILibraryManager LibraryManager { get; }
 
@@ -307,8 +377,6 @@ public class StaleUserDataTests
 
         public UserItemData? LastSavedUserData { get; private set; }
 
-        public BaseItem? LastRegisteredItem { get; private set; }
-
         public Exception? ThrowOnSave { get; set; }
 
         public void SetInstanceUserData(BaseItem item, UserItemData data)
@@ -322,17 +390,10 @@ public class StaleUserDataTests
             {
                 case nameof(ILibraryManager.GetItemById):
                     GetItemByIdCalls++;
-                    return args is [Guid gid] && gid == ItemId ? CachedItem : null;
+                    return args is [Guid gid] && gid == _itemId ? _cachedItem : null;
                 case nameof(ILibraryManager.RetrieveItem):
                     RetrieveItemCalls++;
-                    return args is [Guid rid] && rid == ItemId ? FreshItem : null;
-                case nameof(ILibraryManager.RegisterItem):
-                    if (args is [BaseItem registered])
-                    {
-                        LastRegisteredItem = registered;
-                    }
-
-                    return null;
+                    return args is [Guid rid] && rid == _itemId ? _freshItem : null;
                 default:
                     throw new NotImplementedException($"Unexpected ILibraryManager call: {method.Name}");
             }
@@ -372,7 +433,7 @@ public class StaleUserDataTests
         {
             return method.Name switch
             {
-                nameof(IUserManager.GetUserById) => args is [Guid uid] && uid == TestUser.Id ? TestUser : null,
+                nameof(IUserManager.GetUserById) => args is [Guid uid] && uid == _testUser.Id ? _testUser : null,
                 _ => throw new NotImplementedException($"Unexpected IUserManager call: {method.Name}"),
             };
         }

@@ -390,7 +390,7 @@ public class RatingsSync
         var oldRating = userData.Rating;
         userData.Rating = rating > 0 ? rating : null;
 
-        if (!UserDataWriter.TrySave(_libraryManager, _userDataManager, _logger, user, item, userData))
+        if (!UserDataWriter.TrySave(_userDataManager, _logger, user, item, userData))
         {
             userData.Rating = oldRating;
             return false;
