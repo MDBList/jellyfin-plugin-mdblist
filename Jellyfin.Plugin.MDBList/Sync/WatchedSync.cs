@@ -584,9 +584,10 @@ public class WatchedSync
         // Record what this change makes MDBList and Jellyfin agree on, for the
         // known-items state: without it the next push diffs a pulled watch as a
         // new local one and pushes it back -- undoing a later remote unwatch.
-        // A save Jellyfin refused (logged) leaves both sides as they were: not
-        // recorded as synced, so nothing is pushed back; a full pull retries it
-        // (an incremental one has moved past it).
+        // A save Jellyfin refused (logged), or an item gone since the
+        // snapshot, leaves both sides as they were: not recorded as synced, so
+        // nothing is pushed back; a full pull retries it (an incremental one
+        // has moved past it).
         if (removed)
         {
             if (!SetWatched(user, record.ItemId, played: false, playCount: 0, lastPlayedDate: null).Saved)
@@ -679,13 +680,18 @@ public class WatchedSync
             && localTs.Value.Ticks / TimeSpan.TicksPerSecond == remoteTs.Value.Ticks / TimeSpan.TicksPerSecond;
     }
 
-    /// <returns>Whether it saved (a missing item counts as saved, as before), and the item's LastPlayedDate as Jellyfin stored it, read back after saving.</returns>
+    /// <returns>Whether it saved, and the item's LastPlayedDate as Jellyfin stored it, read back after saving.</returns>
     private (bool Saved, DateTime? LastPlayedDate) SetWatched(User user, Guid itemId, bool played, int playCount, DateTime? lastPlayedDate)
     {
+        // Gone since the snapshot (deleted, or replaced by an upgrade under a
+        // new id): nothing was written, so not saved -- recording its key as
+        // synced would let a later push remove the watch from MDBList for a
+        // replacement item that was never marked watched
         var item = _libraryManager.GetItemById(itemId);
         if (item is null)
         {
-            return (true, lastPlayedDate);
+            _logger.LogDebug("MDBList Sync: watched pull skipped item {ItemId} - no longer in the library", itemId);
+            return (false, lastPlayedDate);
         }
 
         // GetUserData can hand back Jellyfin's cached instance: what's changed
