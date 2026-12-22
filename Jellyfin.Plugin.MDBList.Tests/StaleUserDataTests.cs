@@ -329,6 +329,53 @@ public class StaleUserDataTests
     }
 
     [Fact]
+    public void SetWatched_RemoteWatchForAnItemStillUnwatchedWhosePositionMoved_IsSkippedForAFullPull()
+    {
+        // Unwatched in the snapshot, partly played since (position and date
+        // moved, still unwatched): no push carries the skipped remote watch
+        var itemId = Guid.NewGuid();
+        var user = CreateUser();
+        var freshDbItem = CreateMovie(itemId, "Sample Movie");
+        var env = new FakeJellyfinEnv(user, itemId, freshDbItem, freshDbItem);
+        env.SetInstanceUserData(freshDbItem, new UserItemData
+        {
+            Key = itemId.ToString("N"),
+            Played = false,
+            PlayCount = 0,
+            PlaybackPositionTicks = 1000,
+            LastPlayedDate = CompletedTime,
+        });
+
+        var (outcome, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(false, 0, null), played: true, playCount: 1, lastPlayedDate: CompletedTime);
+
+        Assert.Equal(WriteOutcome.ChangedLocallyStillUnwatched, outcome);
+        Assert.Null(env.LastSavedItem);
+    }
+
+    [Fact]
+    public void SetWatched_RemoteWatchForAnItemUnwatchedSinceTheSnapshot_IsLeftToThePush()
+    {
+        // Watched in the snapshot, unwatched since: the push sends that
+        // unwatch, and a full pull must not bring the remote watch back
+        var itemId = Guid.NewGuid();
+        var user = CreateUser();
+        var freshDbItem = CreateMovie(itemId, "Sample Movie");
+        var env = new FakeJellyfinEnv(user, itemId, freshDbItem, freshDbItem);
+        env.SetInstanceUserData(freshDbItem, new UserItemData
+        {
+            Key = itemId.ToString("N"),
+            Played = false,
+            PlayCount = 0,
+            LastPlayedDate = MidPlaybackTime,
+        });
+
+        var (outcome, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(true, 1, MidPlaybackTime), played: true, playCount: 1, lastPlayedDate: CompletedTime);
+
+        Assert.Equal(WriteOutcome.ChangedLocally, outcome);
+        Assert.Null(env.LastSavedItem);
+    }
+
+    [Fact]
     public void SetWatched_ChangeHiddenByTheStaleCache_IsStillSeen()
     {
         // The cached instance still shows the snapshot's state; the fresh

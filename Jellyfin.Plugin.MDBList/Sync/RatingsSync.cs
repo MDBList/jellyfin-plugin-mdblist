@@ -242,8 +242,13 @@ public class RatingsSync
         }
 
         await PersistPulledStateAsync(userId, changes, cancellationToken).ConfigureAwait(false);
+        // A rating refused here, in a full pull, isn't flagged again: this was
+        // the retry, and one rating that is always refused would otherwise
+        // make every run a full pull. Cleared before the cursor moves, which
+        // is safe: if the run stops between the two, the next one reads the
+        // journal from the old cursor again.
+        await _stateStore.SetFullReconcilePendingAsync(userId, Category, false, cancellationToken).ConfigureAwait(false);
         await _stateStore.SetSyncedAtAsync(userId, Category, serverTime ?? NowIso(), cancellationToken).ConfigureAwait(false);
-        await _stateStore.SetFullReconcilePendingAsync(userId, Category, changes.RetryInFullPull, cancellationToken).ConfigureAwait(false);
         return new PullResult { PulledApplied = applied, Mode = "full" };
     }
 
@@ -319,13 +324,15 @@ public class RatingsSync
         }
 
         await PersistPulledStateAsync(userId, changes, cancellationToken).ConfigureAwait(false);
-        await _stateStore.SetSyncedAtAsync(userId, Category, serverTime ?? NowIso(), cancellationToken).ConfigureAwait(false);
         if (changes.RetryInFullPull)
         {
-            // The cursor has moved past a rating Jellyfin refused to save: a
-            // full pull on the next run applies it again
+            // The cursor moves past a rating Jellyfin refused to save: a full
+            // pull on the next run applies it again. Set first, so an
+            // interrupted run can't move the cursor without it.
             await _stateStore.SetFullReconcilePendingAsync(userId, Category, true, cancellationToken).ConfigureAwait(false);
         }
+
+        await _stateStore.SetSyncedAtAsync(userId, Category, serverTime ?? NowIso(), cancellationToken).ConfigureAwait(false);
 
         return new PullResult { PulledApplied = applied, Mode = "incremental" };
     }
@@ -345,12 +352,13 @@ public class RatingsSync
         {
             // A save Jellyfin refused (logged), or an item gone since the
             // snapshot: not recorded as synced, so nothing is pushed back. A
-            // refused save is retried by a full pull on the next run (an
-            // incremental one has moved past it); a gone item needs none.
+            // refused rating is retried by a full pull on the next run (an
+            // incremental one has moved past it). A refused un-rate isn't: the
+            // full pull only lists the ratings MDBList has, so it couldn't.
             var outcome = SetRating(user, match.ItemId, rating);
             if (outcome != WriteOutcome.Saved)
             {
-                changes.RetryInFullPull |= outcome == WriteOutcome.Failed;
+                changes.RetryInFullPull |= outcome == WriteOutcome.Failed && rating > 0;
                 return false;
             }
 

@@ -374,8 +374,13 @@ public class WatchedSync
         // re-run this full pull (and hold again) until a trusted run came
         // along. The held removals aren't dropped -- the pending flag makes
         // the next trusted run (see PullAsync) redo this full reconcile.
+        //
+        // Set before the cursor moves, so an interrupted run can't leave the
+        // cursor past what still needs deciding. A save refused here, in a
+        // full pull, isn't flagged again: it was the retry, and one item that
+        // is always refused would otherwise make every trusted run a full pull.
+        await _stateStore.SetFullReconcilePendingAsync(userId, Category, holdRemovals || changes.RemoteWatchSkipped, cancellationToken).ConfigureAwait(false);
         await _stateStore.SetSyncedAtAsync(userId, Category, serverTime ?? NowIso(), cancellationToken).ConfigureAwait(false);
-        await _stateStore.SetFullReconcilePendingAsync(userId, Category, holdRemovals || changes.RetryInFullPull, cancellationToken).ConfigureAwait(false);
 
         return holdRemovals
             ? new PullResult { PulledApplied = applied, Mode = "full", SkippedRemove = candidateRemovals.Count }
@@ -513,14 +518,16 @@ public class WatchedSync
         }
 
         await PersistPulledStateAsync(userId, changes, cancellationToken).ConfigureAwait(false);
-        await _stateStore.SetSyncedAtAsync(userId, Category, serverTime ?? NowIso(), cancellationToken).ConfigureAwait(false);
-        if (changes.RetryInFullPull)
+        if (changes.SaveRefused || changes.RemoteWatchSkipped)
         {
-            // The cursor has moved past entries left unapplied (changed in
-            // Jellyfin meanwhile, or a refused save): a full pull on the next
-            // trusted run decides them again
+            // The cursor moves past entries left unapplied (a refused save, or
+            // a remote watch no push makes up for): a full pull on the next
+            // trusted run decides them again. Set first, so an interrupted
+            // run can't move the cursor without it.
             await _stateStore.SetFullReconcilePendingAsync(userId, Category, true, cancellationToken).ConfigureAwait(false);
         }
+
+        await _stateStore.SetSyncedAtAsync(userId, Category, serverTime ?? NowIso(), cancellationToken).ConfigureAwait(false);
 
         return new PullResult { PulledApplied = applied, Mode = "incremental" };
     }
@@ -593,21 +600,25 @@ public class WatchedSync
         // Record what this change makes MDBList and Jellyfin agree on, for the
         // known-items state: without it the next push diffs a pulled watch as a
         // new local one and pushes it back -- undoing a later remote unwatch.
-        // A save Jellyfin refused (logged), or an item gone since the
-        // snapshot, leaves both sides as they were: not recorded as synced, so
-        // nothing is pushed back; a full pull retries it (an incremental one
-        // has moved past it). So does an item whose watched state changed in
-        // Jellyfin after the snapshot: that change is newer than anything
-        // decided here, and its own push (live, or the next sync's diff) sends it.
-        // A push doesn't send every change, though (a partial play moves only
-        // the date), so a full pull on the next trusted run decides the
-        // skipped remote change again rather than losing it.
+        // A save Jellyfin refused (logged), or an item gone since the snapshot,
+        // leaves both sides as they were: not recorded as synced, so nothing
+        // is pushed back. A refused save is retried once by a full pull on
+        // the next trusted run (an incremental one has moved past it). An
+        // item whose watched state changed in Jellyfin after the snapshot is
+        // skipped too: that change is newer than anything decided here, and
+        // the push sends it -- a watch or a new date (the diff compares
+        // dates), or an unwatch. The one change no push carries is a remote
+        // watch skipped for an item still unwatched here, whose position or
+        // date only moved: a full pull decides that again, where a play count
+        // of 0 lets the remote watch apply. A full pull would get the others
+        // wrong -- a remote unwatch comes back dated by the server, newer than
+        // the local play, and a local unwatch carries no date to win with.
         if (removed)
         {
             var (outcome, savedLastPlayed) = SetWatched(user, record, local, played: false, playCount: 0, lastPlayedDate: null);
             if (outcome != WriteOutcome.Saved)
             {
-                changes.RetryInFullPull |= outcome is WriteOutcome.ChangedLocally or WriteOutcome.Failed;
+                changes.SaveRefused |= outcome is WriteOutcome.Failed;
                 return false;
             }
 
@@ -636,7 +647,8 @@ public class WatchedSync
             var (outcome, savedLastPlayed) = SetWatched(user, record, local, played: true, playCount: Math.Max(localPlayCount, 1), lastPlayedDate: remoteTs ?? localTs);
             if (outcome != WriteOutcome.Saved)
             {
-                changes.RetryInFullPull |= outcome is WriteOutcome.ChangedLocally or WriteOutcome.Failed;
+                changes.SaveRefused |= outcome is WriteOutcome.Failed;
+                changes.RemoteWatchSkipped |= outcome is WriteOutcome.ChangedLocallyStillUnwatched;
                 return false;
             }
 
@@ -753,7 +765,8 @@ public class WatchedSync
         if (HasChangedSince(expected, new LocalWatchState(oldPlayed, oldPlayCount, oldLastPlayed)))
         {
             _logger.LogDebug("MDBList Sync: watched pull skipped {Item} - changed in Jellyfin since the library snapshot", Describe(record));
-            return (WriteOutcome.ChangedLocally, lastPlayedDate);
+            var stillUnwatched = played && !expected.Played && !oldPlayed;
+            return (stillUnwatched ? WriteOutcome.ChangedLocallyStillUnwatched : WriteOutcome.ChangedLocally, lastPlayedDate);
         }
 
         userData.Played = played;
@@ -892,10 +905,16 @@ public class WatchedSync
         public Dictionary<Guid, LocalWatchState> Current { get; } = new();
 
         /// <summary>
-        /// Gets or sets a value indicating whether a remote change was left
-        /// unapplied (the item changed locally after the snapshot, or the save
-        /// was refused) for a full pull on the next trusted run to decide again.
+        /// Gets or sets a value indicating whether Jellyfin refused to save a
+        /// pulled change, for a full pull on the next trusted run to retry.
         /// </summary>
-        public bool RetryInFullPull { get; set; }
+        public bool SaveRefused { get; set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether a remote watch was skipped
+        /// for an item still unwatched in Jellyfin (see ApplyWatched), for a
+        /// full pull on the next trusted run to decide again.
+        /// </summary>
+        public bool RemoteWatchSkipped { get; set; }
     }
 }

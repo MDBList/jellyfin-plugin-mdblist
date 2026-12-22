@@ -14,6 +14,13 @@ internal enum WriteOutcome
     /// <summary>Not written: the item changed in Jellyfin since the decision was made.</summary>
     ChangedLocally,
 
+    /// <summary>
+    /// Not written: as <see cref="ChangedLocally"/>, but the write was a watch
+    /// and the item is unwatched both then and now (only its position or date
+    /// moved), so no push carries that watch to make up for it.
+    /// </summary>
+    ChangedLocallyStillUnwatched,
+
     /// <summary>Not written: Jellyfin refused the save (logged).</summary>
     Failed,
 }
