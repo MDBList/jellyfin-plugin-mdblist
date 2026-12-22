@@ -58,7 +58,7 @@ public class StaleUserDataTests
 
         var saved = CreateRatingsSync(env).SetRating(user, itemId, 8);
 
-        Assert.True(saved);
+        Assert.Equal(WriteOutcome.Saved, saved);
         Assert.Equal(0, env.GetItemByIdCalls);
         Assert.Equal(1, env.RetrieveItemCalls);
         Assert.Same(freshDbItem, env.LastSavedItem);
@@ -88,7 +88,7 @@ public class StaleUserDataTests
 
         var saved = CreateRatingsSync(env).SetRating(user, itemId, 0);
 
-        Assert.True(saved);
+        Assert.Equal(WriteOutcome.Saved, saved);
         Assert.NotNull(env.LastSavedUserData);
         Assert.Null(env.LastSavedUserData!.Rating);
         Assert.True(env.LastSavedUserData.Played);
@@ -258,7 +258,7 @@ public class StaleUserDataTests
 
         var saved = CreateRatingsSync(env).SetRating(user, itemId, 9);
 
-        Assert.False(saved);
+        Assert.Equal(WriteOutcome.Failed, saved);
         Assert.Equal(7, existingData.Rating);
     }
 
@@ -285,7 +285,7 @@ public class StaleUserDataTests
 
         var saved = CreateRatingsSync(env).SetRating(user, itemId, 8);
 
-        Assert.False(saved);
+        Assert.Equal(WriteOutcome.Missing, saved);
         Assert.Null(env.LastSavedItem);
     }
 
