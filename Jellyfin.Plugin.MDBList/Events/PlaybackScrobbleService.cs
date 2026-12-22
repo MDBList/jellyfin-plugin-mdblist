@@ -39,9 +39,11 @@ public sealed class PlaybackScrobbleService
     private const string PauseEndpoint = "/v2/scrobble/pause";
     private const string StopEndpoint = "/v2/scrobble/stop";
 
-    // The player name MDBList shows for these sessions, sent on every call:
-    // a start then pauses only what this server itself left playing
-    private const string AppName = "Jellyfin";
+    // The player name MDBList shows for these sessions ("Scrobbling from ..."),
+    // sent on every call: a start then pauses only what this server itself left
+    // playing. Names the plugin too, not just the server, so these sessions are
+    // told apart from any other client reporting for Emby or Jellyfin
+    private const string AppName = "Jellyfin (MDBList plugin)";
 
     // Progress ticks arrive about every second; a start already carries the
     // progress and MDBList runs the session on from it, so periodic pushes

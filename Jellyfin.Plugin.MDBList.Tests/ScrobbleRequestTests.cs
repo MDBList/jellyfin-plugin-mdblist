@@ -26,10 +26,10 @@ public class ScrobbleRequestTests
         var request = PlaybackScrobbleService.BuildScrobbleRequest(TheMatrix(), 30L * 60 * 10_000_000, playedToCompletion: false);
 
         Assert.NotNull(request);
-        Assert.Equal("Jellyfin", request!.AppName);
+        Assert.Equal("Jellyfin (MDBList plugin)", request!.AppName);
         Assert.Equal(50.0, request.Progress);
         using var json = JsonDocument.Parse(JsonSerializer.Serialize(request));
-        Assert.Equal("Jellyfin", json.RootElement.GetProperty("app_name").GetString());
+        Assert.Equal("Jellyfin (MDBList plugin)", json.RootElement.GetProperty("app_name").GetString());
     }
 
     [Fact]
