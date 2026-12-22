@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 namespace Jellyfin.Plugin.MDBList.Api.Models;
 
 /// <summary>
-/// The "show" object in a /scrobble/* request body -- the show's own ids
+/// The "show" object in a /v2/scrobble/* request body -- the show's own ids
 /// plus the season/episode being played.
 /// </summary>
 public class ScrobbleShowRef

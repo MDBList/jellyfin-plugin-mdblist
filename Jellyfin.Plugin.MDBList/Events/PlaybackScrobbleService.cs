@@ -18,7 +18,7 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.MDBList.Events;
 
 /// <summary>
-/// Live playback progress pushed to MDBList's /scrobble/* endpoints -- port
+/// Live playback progress pushed to MDBList's /v2/scrobble/* endpoints -- port
 /// of player_monitor.py. One-way and independent of watched-status sync:
 /// the server uses this feed for its own watched-marking (at >=80% progress)
 /// and "continue watching" position, so this never writes back to Jellyfin
@@ -33,9 +33,15 @@ namespace Jellyfin.Plugin.MDBList.Events;
 /// </summary>
 public sealed class PlaybackScrobbleService
 {
-    private const string StartEndpoint = "/scrobble/start";
-    private const string PauseEndpoint = "/scrobble/pause";
-    private const string StopEndpoint = "/scrobble/stop";
+    // Scrobble v2: a start or pause never marks watched; a stop at or past
+    // the watched mark records the play at the stop time
+    private const string StartEndpoint = "/v2/scrobble/start";
+    private const string PauseEndpoint = "/v2/scrobble/pause";
+    private const string StopEndpoint = "/v2/scrobble/stop";
+
+    // The player name MDBList shows for these sessions, sent on every call:
+    // a start then pauses only what this server itself left playing
+    private const string AppName = "Jellyfin";
 
     // Progress ticks arrive about every second; a start already carries the
     // progress and MDBList runs the session on from it, so periodic pushes
@@ -162,7 +168,7 @@ public sealed class PlaybackScrobbleService
     /// <summary>
     /// Handles <c>ISessionManager.PlaybackStopped</c> -- covers both a
     /// genuine stop and playing through to the end, same as Kodi's
-    /// onPlayBackStopped/onPlayBackEnded both mapping to /scrobble/stop.
+    /// onPlayBackStopped/onPlayBackEnded both mapping to /v2/scrobble/stop.
     /// </summary>
     /// <param name="e">The event args.</param>
     public void HandlePlaybackStopped(PlaybackStopEventArgs e)
@@ -251,6 +257,12 @@ public sealed class PlaybackScrobbleService
             await _apiClient.PushSyncItemsAsync(accessToken, endpoint, request, CancellationToken.None, retryRateLimit: endpoint == StopEndpoint).ConfigureAwait(false);
             _logger.LogDebug("MDBList scrobble {Endpoint} for {Item} at {Progress}% sent for user {UserId}", endpoint, itemName, request.Progress, userId);
         }
+        catch (MDBListApiException ex) when (ex.StatusCode == HttpStatusCode.Conflict)
+        {
+            // Already recorded within 24 hours (e.g. a rewatch, or a second stop
+            // of the same play): nothing was saved, and nothing is wrong
+            _logger.LogDebug("MDBList scrobble {Endpoint} for {Item}: already recorded recently (409) for user {UserId}", endpoint, itemName, userId);
+        }
         catch (MDBListApiException ex)
         {
             // A 429 or a title MDBList doesn't know is expected and handled
@@ -302,7 +314,7 @@ public sealed class PlaybackScrobbleService
         return result;
     }
 
-    private static ScrobbleRequest? BuildScrobbleRequest(BaseItem? item, long? positionTicks, bool playedToCompletion)
+    internal static ScrobbleRequest? BuildScrobbleRequest(BaseItem? item, long? positionTicks, bool playedToCompletion)
     {
         if (item is null)
         {
@@ -347,6 +359,7 @@ public sealed class PlaybackScrobbleService
                     },
                 },
                 Progress = progress.Value,
+                AppName = AppName,
                 AppVersion = appVersion,
             };
         }
@@ -363,6 +376,7 @@ public sealed class PlaybackScrobbleService
             {
                 Movie = new ScrobbleMovieRef { Ids = ids },
                 Progress = progress.Value,
+                AppName = AppName,
                 AppVersion = appVersion,
             };
         }

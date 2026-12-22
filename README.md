@@ -18,7 +18,10 @@ an equivalent Kodi addon.
 - Collection/library push (Jellyfin → MDBList)
 - Live playback scrobbling: start, pause, resume, seek and stop are sent
   right away, plus the current progress every 15 minutes while playing;
-  pre-rolls (cinema mode intros), trailers and other extras are ignored
+  pre-rolls (cinema mode intros), trailers and other extras are ignored.
+  A play counts on MDBList only when it stops at or past 80%; a pause keeps
+  the position to resume from, and a play already recorded in the last 24
+  hours isn't recorded again
 - Incremental, cursor-based sync with automatic full-reconciliation fallback
 - A 24h scheduled full sync plus a 15-minute activity-gated cheap poll
 - Per-category toggles, and a "sync after library scan" option

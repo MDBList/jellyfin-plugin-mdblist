@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 namespace Jellyfin.Plugin.MDBList.Api.Models;
 
 /// <summary>
-/// The "movie" object in a /scrobble/* request body.
+/// The "movie" object in a /v2/scrobble/* request body.
 /// </summary>
 public class ScrobbleMovieRef
 {

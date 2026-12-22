@@ -79,7 +79,7 @@ public class UserSyncConfig
 
     /// <summary>
     /// Gets or sets a value indicating whether live playback progress pushes
-    /// to MDBList's /scrobble/* endpoints -- port of Kodi's player_monitor.py.
+    /// to MDBList's /v2/scrobble/* endpoints -- port of Kodi's player_monitor.py.
     /// Independent of <see cref="WatchedEnabled"/>: scrobbling is a
     /// real-time progress feed the server uses for its own watched-marking
     /// and "continue watching" position, not the /sync/watched

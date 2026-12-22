@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 namespace Jellyfin.Plugin.MDBList.Api.Models;
 
 /// <summary>
-/// The nested "episode" object in a /scrobble/* season reference.
+/// The nested "episode" object in a /v2/scrobble/* season reference.
 /// </summary>
 public class ScrobbleEpisodeRef
 {
