@@ -375,7 +375,7 @@ public class WatchedSync
         // along. The held removals aren't dropped -- the pending flag makes
         // the next trusted run (see PullAsync) redo this full reconcile.
         await _stateStore.SetSyncedAtAsync(userId, Category, serverTime ?? NowIso(), cancellationToken).ConfigureAwait(false);
-        await _stateStore.SetFullReconcilePendingAsync(userId, Category, holdRemovals || changes.SkippedChangedLocally, cancellationToken).ConfigureAwait(false);
+        await _stateStore.SetFullReconcilePendingAsync(userId, Category, holdRemovals || changes.RetryInFullPull, cancellationToken).ConfigureAwait(false);
 
         return holdRemovals
             ? new PullResult { PulledApplied = applied, Mode = "full", SkippedRemove = candidateRemovals.Count }
@@ -514,10 +514,11 @@ public class WatchedSync
 
         await PersistPulledStateAsync(userId, changes, cancellationToken).ConfigureAwait(false);
         await _stateStore.SetSyncedAtAsync(userId, Category, serverTime ?? NowIso(), cancellationToken).ConfigureAwait(false);
-        if (changes.SkippedChangedLocally)
+        if (changes.RetryInFullPull)
         {
-            // The cursor has moved past entries skipped for a change made in
-            // Jellyfin meanwhile: a full pull on the next trusted run decides them again
+            // The cursor has moved past entries left unapplied (changed in
+            // Jellyfin meanwhile, or a refused save): a full pull on the next
+            // trusted run decides them again
             await _stateStore.SetFullReconcilePendingAsync(userId, Category, true, cancellationToken).ConfigureAwait(false);
         }
 
@@ -606,7 +607,7 @@ public class WatchedSync
             var (outcome, savedLastPlayed) = SetWatched(user, record, local, played: false, playCount: 0, lastPlayedDate: null);
             if (outcome != WriteOutcome.Saved)
             {
-                changes.SkippedChangedLocally |= outcome == WriteOutcome.ChangedLocally;
+                changes.RetryInFullPull |= outcome is WriteOutcome.ChangedLocally or WriteOutcome.Failed;
                 return false;
             }
 
@@ -635,7 +636,7 @@ public class WatchedSync
             var (outcome, savedLastPlayed) = SetWatched(user, record, local, played: true, playCount: Math.Max(localPlayCount, 1), lastPlayedDate: remoteTs ?? localTs);
             if (outcome != WriteOutcome.Saved)
             {
-                changes.SkippedChangedLocally |= outcome == WriteOutcome.ChangedLocally;
+                changes.RetryInFullPull |= outcome is WriteOutcome.ChangedLocally or WriteOutcome.Failed;
                 return false;
             }
 
@@ -891,9 +892,10 @@ public class WatchedSync
         public Dictionary<Guid, LocalWatchState> Current { get; } = new();
 
         /// <summary>
-        /// Gets or sets a value indicating whether a write was skipped because
-        /// the item changed locally after the snapshot (see SetWatched).
+        /// Gets or sets a value indicating whether a remote change was left
+        /// unapplied (the item changed locally after the snapshot, or the save
+        /// was refused) for a full pull on the next trusted run to decide again.
         /// </summary>
-        public bool SkippedChangedLocally { get; set; }
+        public bool RetryInFullPull { get; set; }
     }
 }
