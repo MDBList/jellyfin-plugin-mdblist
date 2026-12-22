@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.MDBList.Api.Models;
 using Jellyfin.Plugin.MDBList.Library;
 
 namespace Jellyfin.Plugin.MDBList.Sync;
@@ -137,12 +138,16 @@ public class CollectionSync
         return item.CollectedAt is null ? null : JsonValue.Create(item.CollectedAt);
     }
 
-    private static KnownSyncItem BuildKnownItem(SnapshotItem record, IReadOnlyList<MediaCopy>? copies)
+    private static KnownSyncItem BuildKnownItem(SnapshotItem record, IReadOnlyList<MediaCopy>? copies, MediaIds? episodeIds)
     {
         return new KnownSyncItem
         {
             Type = record.Type,
             Ids = record.Ids,
+
+            // Sent as the nested episode's "ids", so MDBList collects the episode with
+            // that id even where the library numbers it differently from TMDb
+            EpisodeIds = episodeIds,
             Season = record.Season,
             Episode = record.EpisodeNumber,
             CollectedAt = record.DateCreated.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture),
@@ -175,8 +180,11 @@ public class CollectionSync
             copies = null;
         }
 
+        var episodeIds = record.EpisodeIds is { IsEmpty: false } ? record.EpisodeIds : null;
         if (items.TryGetValue(key, out var existing))
         {
+            // Another version of the same episode may know its ids when this one doesn't
+            episodeIds ??= existing.EpisodeIds;
             if (copies is null)
             {
                 copies = existing.Copies;
@@ -202,7 +210,7 @@ public class CollectionSync
             }
         }
 
-        items[key] = BuildKnownItem(record, copies);
+        items[key] = BuildKnownItem(record, copies, episodeIds);
     }
 
     /// <summary>

@@ -210,6 +210,39 @@ public class CollectionMediaTests
     }
 
     [Fact]
+    public void AddItem_SendsTheEpisodesOwnIds_KeptAcrossVersions()
+    {
+        var show = new MediaIds { Tmdb = 30984 };
+        SnapshotItem Episode(MediaIds? episodeIds) => new()
+        {
+            Type = "episode", ItemId = Guid.NewGuid(), Ids = show, Season = 2, EpisodeNumber = 21, EpisodeIds = episodeIds,
+        };
+        var items = new Dictionary<string, KnownSyncItem>();
+
+        CollectionSync.AddItem(items, "episode", Episode(new MediaIds { Tmdb = 1517167, Tvdb = 313428 }), _ => null);
+        CollectionSync.AddItem(items, "episode", Episode(null), _ => null);
+        var shows = SyncPayloadBuilder.BuildShowsPayload(items.Values.ToList(), "collected_at", _ => null, CollectionSync.AddMediaFields);
+
+        var episode = shows[0]!["seasons"]![0]!["episodes"]![0]!;
+        Assert.Equal(21, episode["number"]!.GetValue<int>());
+        Assert.Equal(1517167, episode["ids"]!["tmdb"]!.GetValue<int>());
+        Assert.Equal(313428, episode["ids"]!["tvdb"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void AddItem_NoEpisodeIds_SendsNumbersOnly()
+    {
+        var items = new Dictionary<string, KnownSyncItem>();
+        var record = new SnapshotItem { Type = "episode", ItemId = Guid.NewGuid(), Ids = new MediaIds { Tmdb = 1 }, Season = 1, EpisodeNumber = 2, EpisodeIds = new MediaIds() };
+
+        CollectionSync.AddItem(items, "episode", record, _ => null);
+        var shows = SyncPayloadBuilder.BuildShowsPayload(items.Values.ToList(), "collected_at", _ => null);
+
+        Assert.Null(items["episode"].EpisodeIds);
+        Assert.False(shows[0]!["seasons"]![0]!["episodes"]![0]!.AsObject().ContainsKey("ids"));
+    }
+
+    [Fact]
     public void BuildShowsPayload_AddsEpisodeCopies()
     {
         var items = new List<KnownSyncItem>
