@@ -202,7 +202,7 @@ public class WatchedSync
 
         if (trusted && await _stateStore.GetFullReconcilePendingAsync(userId, Category, cancellationToken).ConfigureAwait(false))
         {
-            _logger.LogDebug("MDBList Sync: watched pull for user {UserName} has held removals from an earlier run - running full pull", user.Username);
+            _logger.LogDebug("MDBList Sync: watched pull for user {UserName} has held removals or skipped changes from an earlier run - running full pull", user.Username);
             return await PullFullAsync(userId, accessToken, user, snapshot, serverTime, trusted, cancellationToken).ConfigureAwait(false);
         }
 
@@ -375,7 +375,7 @@ public class WatchedSync
         // along. The held removals aren't dropped -- the pending flag makes
         // the next trusted run (see PullAsync) redo this full reconcile.
         await _stateStore.SetSyncedAtAsync(userId, Category, serverTime ?? NowIso(), cancellationToken).ConfigureAwait(false);
-        await _stateStore.SetFullReconcilePendingAsync(userId, Category, holdRemovals, cancellationToken).ConfigureAwait(false);
+        await _stateStore.SetFullReconcilePendingAsync(userId, Category, holdRemovals || changes.SkippedChangedLocally, cancellationToken).ConfigureAwait(false);
 
         return holdRemovals
             ? new PullResult { PulledApplied = applied, Mode = "full", SkippedRemove = candidateRemovals.Count }
@@ -514,6 +514,13 @@ public class WatchedSync
 
         await PersistPulledStateAsync(userId, changes, cancellationToken).ConfigureAwait(false);
         await _stateStore.SetSyncedAtAsync(userId, Category, serverTime ?? NowIso(), cancellationToken).ConfigureAwait(false);
+        if (changes.SkippedChangedLocally)
+        {
+            // The cursor has moved past entries skipped for a change made in
+            // Jellyfin meanwhile: a full pull on the next trusted run decides them again
+            await _stateStore.SetFullReconcilePendingAsync(userId, Category, true, cancellationToken).ConfigureAwait(false);
+        }
+
         return new PullResult { PulledApplied = applied, Mode = "incremental" };
     }
 
@@ -591,15 +598,20 @@ public class WatchedSync
         // has moved past it). So does an item whose watched state changed in
         // Jellyfin after the snapshot: that change is newer than anything
         // decided here, and its own push (live, or the next sync's diff) sends it.
+        // A push doesn't send every change, though (a partial play moves only
+        // the date), so a full pull on the next trusted run decides the
+        // skipped remote change again rather than losing it.
         if (removed)
         {
-            if (SetWatched(user, record, local, played: false, playCount: 0, lastPlayedDate: null).Outcome != WriteOutcome.Saved)
+            var (outcome, savedLastPlayed) = SetWatched(user, record, local, played: false, playCount: 0, lastPlayedDate: null);
+            if (outcome != WriteOutcome.Saved)
             {
+                changes.SkippedChangedLocally |= outcome == WriteOutcome.ChangedLocally;
                 return false;
             }
 
-            // LastPlayedDate is left as it was on removal (see SetWatched)
-            changes.Current[record.ItemId] = new LocalWatchState(false, 0, localTs);
+            // As Jellyfin stored it, read back: later entries for the item compare against it
+            changes.Current[record.ItemId] = new LocalWatchState(false, 0, savedLastPlayed);
             if (key is not null)
             {
                 changes.Removed.Add(key);
@@ -623,6 +635,7 @@ public class WatchedSync
             var (outcome, savedLastPlayed) = SetWatched(user, record, local, played: true, playCount: Math.Max(localPlayCount, 1), lastPlayedDate: remoteTs ?? localTs);
             if (outcome != WriteOutcome.Saved)
             {
+                changes.SkippedChangedLocally |= outcome == WriteOutcome.ChangedLocally;
                 return false;
             }
 
@@ -876,5 +889,11 @@ public class WatchedSync
         /// entries in the same batch.
         /// </summary>
         public Dictionary<Guid, LocalWatchState> Current { get; } = new();
+
+        /// <summary>
+        /// Gets or sets a value indicating whether a write was skipped because
+        /// the item changed locally after the snapshot (see SetWatched).
+        /// </summary>
+        public bool SkippedChangedLocally { get; set; }
     }
 }
