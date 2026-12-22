@@ -274,15 +274,33 @@ public class StaleUserDataTests
     }
 
     [Fact]
-    public void SetRating_MissingItem_ReturnsTrueWithoutSaving()
+    public void SetRating_MissingItem_ReturnsFalseWithoutSaving()
     {
+        // Gone since the snapshot: not saved, so the pull doesn't record the
+        // rating as synced for an item that was never written
         var itemId = Guid.NewGuid();
         var user = CreateUser();
         var env = new FakeJellyfinEnv(user, itemId, null, null);
 
         var saved = CreateRatingsSync(env).SetRating(user, itemId, 8);
 
-        Assert.True(saved);
+        Assert.False(saved);
+        Assert.Null(env.LastSavedItem);
+    }
+
+    [Fact]
+    public void SetWatched_MissingItem_ReturnsNotSavedWithoutSaving()
+    {
+        // Gone since the snapshot (deleted, or replaced under a new id): not
+        // saved, so the pull doesn't record the key as synced -- a later push
+        // would otherwise remove the watch from MDBList
+        var itemId = Guid.NewGuid();
+        var user = CreateUser();
+        var env = new FakeJellyfinEnv(user, itemId, null, null);
+
+        var (saved, _) = CreateWatchedSync(env).SetWatched(user, itemId, played: true, playCount: 1, lastPlayedDate: CompletedTime);
+
+        Assert.False(saved);
         Assert.Null(env.LastSavedItem);
     }
 
