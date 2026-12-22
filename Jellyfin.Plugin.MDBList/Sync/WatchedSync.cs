@@ -561,9 +561,10 @@ public class WatchedSync
     {
         // This pull may already have changed the item (watched, then unwatched,
         // in one batch): compare against that, not the pre-pull snapshot.
-        var (localPlayCount, localTs) = changes.Current.TryGetValue(record.ItemId, out var current)
+        var local = changes.Current.TryGetValue(record.ItemId, out var current)
             ? current
-            : (record.PlayCount, record.LastPlayedDate);
+            : new LocalWatchState(record.Played, record.PlayCount, record.LastPlayedDate);
+        var (localPlayCount, localTs) = (local.PlayCount, local.LastPlayed);
         var remoteTs = ParseTimestamp(remoteAt);
         var removed = status == "removed";
         var key = CanonicalKey(record);
@@ -587,15 +588,18 @@ public class WatchedSync
         // A save Jellyfin refused (logged), or an item gone since the
         // snapshot, leaves both sides as they were: not recorded as synced, so
         // nothing is pushed back; a full pull retries it (an incremental one
-        // has moved past it).
+        // has moved past it). So does an item whose watched state changed in
+        // Jellyfin after the snapshot: that change is newer than anything
+        // decided here, and its own push (live, or the next sync's diff) sends it.
         if (removed)
         {
-            if (!SetWatched(user, record.ItemId, played: false, playCount: 0, lastPlayedDate: null).Saved)
+            if (SetWatched(user, record, local, played: false, playCount: 0, lastPlayedDate: null).Outcome != WriteOutcome.Saved)
             {
                 return false;
             }
 
-            changes.Current[record.ItemId] = (0, localTs);
+            // LastPlayedDate is left as it was on removal (see SetWatched)
+            changes.Current[record.ItemId] = new LocalWatchState(false, 0, localTs);
             if (key is not null)
             {
                 changes.Removed.Add(key);
@@ -616,13 +620,13 @@ public class WatchedSync
         }
         else
         {
-            var (saved, savedLastPlayed) = SetWatched(user, record.ItemId, played: true, playCount: Math.Max(localPlayCount, 1), lastPlayedDate: remoteTs ?? localTs);
-            if (!saved)
+            var (outcome, savedLastPlayed) = SetWatched(user, record, local, played: true, playCount: Math.Max(localPlayCount, 1), lastPlayedDate: remoteTs ?? localTs);
+            if (outcome != WriteOutcome.Saved)
             {
                 return false;
             }
 
-            changes.Current[record.ItemId] = (Math.Max(localPlayCount, 1), savedLastPlayed);
+            changes.Current[record.ItemId] = new LocalWatchState(true, Math.Max(localPlayCount, 1), savedLastPlayed);
             if (key is not null)
             {
                 // Built from what Jellyfin now reports, the same way the next
@@ -681,16 +685,33 @@ public class WatchedSync
     }
 
     /// <summary>
+    /// Whether an item's watched state differs from what a pull decided on --
+    /// e.g. re-watched, or marked unwatched, in Jellyfin after the snapshot.
+    /// The date is compared to the second, MDBList's precision.
+    /// </summary>
+    /// <param name="expected">The state the pull's decision was based on.</param>
+    /// <param name="current">The item's state in Jellyfin now.</param>
+    /// <returns>True if the item changed since.</returns>
+    internal static bool HasChangedSince(LocalWatchState expected, LocalWatchState current)
+    {
+        return expected.Played != current.Played
+            || expected.PlayCount != current.PlayCount
+            || expected.LastPlayed?.Ticks / TimeSpan.TicksPerSecond != current.LastPlayed?.Ticks / TimeSpan.TicksPerSecond;
+    }
+
+    /// <summary>
     /// Updates an item's watched state using a freshly retrieved item instance.
     /// </summary>
     /// <param name="user">The Jellyfin user.</param>
-    /// <param name="itemId">The item id to update.</param>
+    /// <param name="record">The item, as the snapshot saw it.</param>
+    /// <param name="expected">The state the decision to write was based on: written only if Jellyfin still has it.</param>
     /// <param name="played">Whether the item is played.</param>
     /// <param name="playCount">The play count to record.</param>
-    /// <param name="lastPlayedDate">The last played timestamp, if any.</param>
-    /// <returns>Whether it saved, and the item's LastPlayedDate as Jellyfin stored it, read back after saving.</returns>
-    internal (bool Saved, DateTime? LastPlayedDate) SetWatched(User user, Guid itemId, bool played, int playCount, DateTime? lastPlayedDate)
+    /// <param name="lastPlayedDate">The last played timestamp, or null to leave it.</param>
+    /// <returns>What happened, and the item's LastPlayedDate as Jellyfin stored it, read back after saving.</returns>
+    internal (WriteOutcome Outcome, DateTime? LastPlayedDate) SetWatched(User user, SnapshotItem record, LocalWatchState expected, bool played, int playCount, DateTime? lastPlayedDate)
     {
+        var itemId = record.ItemId;
         // Gone since the snapshot (deleted, or replaced by an upgrade under a
         // new id): nothing was written, so not saved -- recording its key as
         // synced would let a later push remove the watch from MDBList for a
@@ -698,14 +719,29 @@ public class WatchedSync
         var item = UserDataWriter.RetrieveFreshItem(_libraryManager, itemId);
         if (item is null)
         {
-            _logger.LogDebug("MDBList Sync: watched pull skipped item {ItemId} - no longer in the library", itemId);
-            return (false, lastPlayedDate);
+            _logger.LogDebug("MDBList Sync: watched pull skipped {Item} - no longer in the library", Describe(record));
+            return (WriteOutcome.Missing, lastPlayedDate);
         }
 
         // GetUserData can hand back Jellyfin's cached instance: what's changed
         // on it is put back if the save fails, or the cache would show it
         var userData = _userDataManager.GetUserData(user, item) ?? new UserItemData { Key = item.GetUserDataKeys().First() };
         var (oldPlayed, oldPlayCount, oldLastPlayed) = (userData.Played, userData.PlayCount, userData.LastPlayedDate);
+
+        // The decision was made against the snapshot (or this pull's own
+        // earlier write); a change in Jellyfin since then is newer, so it wins
+        // over the remote one -- deciding again on the fresh state instead
+        // would let an older remote watch undo an unwatch, which carries no
+        // timestamp to win with (Emby issue #10). Read from the freshly
+        // retrieved item, so Jellyfin 12's stale cached UserData can't hide a
+        // change. Narrows the window to this read and the save below; doesn't
+        // close it.
+        if (HasChangedSince(expected, new LocalWatchState(oldPlayed, oldPlayCount, oldLastPlayed)))
+        {
+            _logger.LogDebug("MDBList Sync: watched pull skipped {Item} - changed in Jellyfin since the library snapshot", Describe(record));
+            return (WriteOutcome.ChangedLocally, lastPlayedDate);
+        }
+
         userData.Played = played;
         userData.PlayCount = playCount;
 
@@ -720,10 +756,10 @@ public class WatchedSync
         if (!UserDataWriter.TrySave(_userDataManager, _logger, user, item, userData))
         {
             (userData.Played, userData.PlayCount, userData.LastPlayedDate) = (oldPlayed, oldPlayCount, oldLastPlayed);
-            return (false, lastPlayedDate);
+            return (WriteOutcome.Failed, lastPlayedDate);
         }
 
-        return (true, _userDataManager.GetUserData(user, item)?.LastPlayedDate ?? userData.LastPlayedDate);
+        return (WriteOutcome.Saved, _userDataManager.GetUserData(user, item)?.LastPlayedDate ?? userData.LastPlayedDate);
     }
 
     private async Task PersistPulledStateAsync(Guid userId, PulledStateChanges changes, CancellationToken cancellationToken)
@@ -836,9 +872,9 @@ public class WatchedSync
         public HashSet<string> Removed { get; } = new(StringComparer.Ordinal);
 
         /// <summary>
-        /// Gets each item's play count and last-played date as this pull left it,
-        /// for later entries in the same batch.
+        /// Gets each item's watched state as this pull left it, for later
+        /// entries in the same batch.
         /// </summary>
-        public Dictionary<Guid, (int PlayCount, DateTime? LastPlayed)> Current { get; } = new();
+        public Dictionary<Guid, LocalWatchState> Current { get; } = new();
     }
 }

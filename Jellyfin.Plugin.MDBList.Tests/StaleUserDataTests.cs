@@ -120,9 +120,9 @@ public class StaleUserDataTests
             IsFavorite = true,
         });
 
-        var (saved, savedDate) = CreateWatchedSync(env).SetWatched(user, itemId, played: true, playCount: 1, lastPlayedDate: CompletedTime);
+        var (outcome, savedDate) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(false, 0, null), played: true, playCount: 1, lastPlayedDate: CompletedTime);
 
-        Assert.True(saved);
+        Assert.Equal(WriteOutcome.Saved, outcome);
         Assert.Equal(CompletedTime, savedDate);
         Assert.Equal(0, env.GetItemByIdCalls);
         Assert.Equal(1, env.RetrieveItemCalls);
@@ -155,9 +155,9 @@ public class StaleUserDataTests
         };
         env.SetInstanceUserData(freshDbItem, existingData);
 
-        var (saved, _) = CreateWatchedSync(env).SetWatched(user, itemId, played: true, playCount: 1, lastPlayedDate: CompletedTime);
+        var (outcome, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(false, 0, MidPlaybackTime), played: true, playCount: 1, lastPlayedDate: CompletedTime);
 
-        Assert.False(saved);
+        Assert.Equal(WriteOutcome.Failed, outcome);
         Assert.False(existingData.Played);
         Assert.Equal(0, existingData.PlayCount);
         Assert.Equal(MidPlaybackTime, existingData.LastPlayedDate);
@@ -299,9 +299,63 @@ public class StaleUserDataTests
         var user = CreateUser();
         var env = new FakeJellyfinEnv(user, itemId, null, null);
 
-        var (saved, _) = CreateWatchedSync(env).SetWatched(user, itemId, played: true, playCount: 1, lastPlayedDate: CompletedTime);
+        var (outcome, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(false, 0, null), played: true, playCount: 1, lastPlayedDate: CompletedTime);
 
-        Assert.False(saved);
+        Assert.Equal(WriteOutcome.Missing, outcome);
+        Assert.Null(env.LastSavedItem);
+    }
+
+    [Fact]
+    public void SetWatched_RewatchedSinceTheSnapshot_SkipsTheRemoteRemoval()
+    {
+        // Emby issue #10: the pull decided on the snapshot (watched once), but
+        // the item was re-watched since -- that newer local watch wins
+        var itemId = Guid.NewGuid();
+        var user = CreateUser();
+        var freshDbItem = CreateMovie(itemId, "Sample Movie");
+        var env = new FakeJellyfinEnv(user, itemId, freshDbItem, freshDbItem);
+        env.SetInstanceUserData(freshDbItem, new UserItemData
+        {
+            Key = itemId.ToString("N"),
+            Played = true,
+            PlayCount = 2,
+            LastPlayedDate = CompletedTime,
+        });
+
+        var (outcome, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(true, 1, MidPlaybackTime), played: false, playCount: 0, lastPlayedDate: null);
+
+        Assert.Equal(WriteOutcome.ChangedLocally, outcome);
+        Assert.Null(env.LastSavedItem);
+    }
+
+    [Fact]
+    public void SetWatched_ChangeHiddenByTheStaleCache_IsStillSeen()
+    {
+        // The cached instance still shows the snapshot's state; the fresh
+        // item from the database has the unwatch made since
+        var itemId = Guid.NewGuid();
+        var user = CreateUser();
+        var staleCachedItem = CreateMovie(itemId, "Sample Movie");
+        var freshDbItem = CreateMovie(itemId, "Sample Movie");
+        var env = new FakeJellyfinEnv(user, itemId, staleCachedItem, freshDbItem);
+        env.SetInstanceUserData(staleCachedItem, new UserItemData
+        {
+            Key = itemId.ToString("N"),
+            Played = true,
+            PlayCount = 1,
+            LastPlayedDate = MidPlaybackTime,
+        });
+        env.SetInstanceUserData(freshDbItem, new UserItemData
+        {
+            Key = itemId.ToString("N"),
+            Played = false,
+            PlayCount = 0,
+            LastPlayedDate = MidPlaybackTime,
+        });
+
+        var (outcome, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(true, 1, MidPlaybackTime), played: true, playCount: 1, lastPlayedDate: CompletedTime);
+
+        Assert.Equal(WriteOutcome.ChangedLocally, outcome);
         Assert.Null(env.LastSavedItem);
     }
 
@@ -378,6 +432,11 @@ public class StaleUserDataTests
             null!,
             orchestrator!,
             NullLogger<LiveSyncService>.Instance);
+    }
+
+    private static SnapshotItem Record(Guid itemId)
+    {
+        return new SnapshotItem { Type = "movie", ItemId = itemId, Ids = new Api.Models.MediaIds { Tmdb = 1 }, Title = "Sample Movie" };
     }
 
     private static User CreateUser()
