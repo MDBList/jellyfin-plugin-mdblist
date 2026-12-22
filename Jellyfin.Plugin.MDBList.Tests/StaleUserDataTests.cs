@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Threading.Tasks;
 using Jellyfin.Database.Implementations.Entities;
 using Jellyfin.Plugin.MDBList.Events;
 using Jellyfin.Plugin.MDBList.Library;
@@ -304,6 +305,46 @@ public class StaleUserDataTests
         Assert.Null(env.LastSavedItem);
     }
 
+    [Fact]
+    public async Task HandleAsync_ItemDeletedWhileWaitingForSync_ReleasesTheLock()
+    {
+        // A live push waits behind a running sync; the item is deleted
+        // meanwhile. The push is dropped -- and must still release the sync
+        // lock, or every later sync and live push stays blocked
+        var itemId = Guid.NewGuid();
+        var user = CreateUser();
+        var eventItem = CreateMovie(itemId, "Deleted While Waiting");
+        var env = new FakeJellyfinEnv(user, itemId, eventItem, null);
+        var orchestrator = CreateOrchestrator();
+        var liveSync = CreateLiveSync(env, orchestrator);
+
+        var runningSync = orchestrator.TryLock();
+        Assert.NotNull(runningSync);
+        var push = liveSync.HandleAsync(user.Id, eventItem, new UserItemData { Key = "k", Played = true }, pushWatched: true, pushRating: false, finishedAt: null);
+        runningSync!.Dispose();
+        await push.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(1, env.RetrieveItemCalls);
+        using var next = orchestrator.TryLock();
+        Assert.NotNull(next);
+    }
+
+    private static SyncOrchestrator CreateOrchestrator()
+    {
+        return new SyncOrchestrator(
+            null!,
+            null!,
+            null!,
+            null!,
+            null!,
+            null!,
+            null!,
+            null!,
+            null!,
+            null!,
+            NullLogger<SyncOrchestrator>.Instance);
+    }
+
     private static RatingsSync CreateRatingsSync(FakeJellyfinEnv env)
     {
         return new RatingsSync(
@@ -326,7 +367,7 @@ public class StaleUserDataTests
             NullLogger<WatchedSync>.Instance);
     }
 
-    private static LiveSyncService CreateLiveSync(FakeJellyfinEnv env)
+    private static LiveSyncService CreateLiveSync(FakeJellyfinEnv env, SyncOrchestrator? orchestrator = null)
     {
         return new LiveSyncService(
             env.UserManager,
@@ -335,7 +376,7 @@ public class StaleUserDataTests
             null!,
             null!,
             null!,
-            null!,
+            orchestrator!,
             NullLogger<LiveSyncService>.Instance);
     }
 

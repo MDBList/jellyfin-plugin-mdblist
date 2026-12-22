@@ -146,9 +146,10 @@ public class LiveSyncService
         return played && positionTicks == 0;
     }
 
-    private async Task HandleAsync(Guid userId, BaseItem item, UserItemData userData, bool pushWatched, bool pushRating, DateTime? finishedAt)
+    internal async Task HandleAsync(Guid userId, BaseItem item, UserItemData userData, bool pushWatched, bool pushRating, DateTime? finishedAt)
     {
         var handle = _orchestrator.TryLock();
+        var waited = false;
         if (handle is null)
         {
             // A sync (or another live push) holds the lock. Wait for it rather
@@ -171,6 +172,16 @@ public class LiveSyncService
                 return;
             }
 
+            waited = true;
+        }
+
+        // Owned from here: every return below, and any exception, releases
+        // the lock -- a leaked handle would block every later sync and live
+        // push until Jellyfin restarts
+        using var heldLock = handle;
+
+        if (waited)
+        {
             // The item may have changed again while waiting (e.g. toggled
             // twice or updated by the sync that held the lock) -- retrieve a
             // fresh instance so Jellyfin 12+ doesn't serve stale UserData off
@@ -181,6 +192,7 @@ public class LiveSyncService
                 var freshItem = UserDataWriter.RetrieveFreshItem(_libraryManager, item.Id);
                 if (freshItem is null)
                 {
+                    _logger.LogDebug("MDBList live push for {ItemName} dropped - no longer in the library", item.Name);
                     return;
                 }
 
@@ -188,7 +200,6 @@ public class LiveSyncService
             }
         }
 
-        using var heldLock = handle;
         try
         {
             if (finishedAt.HasValue && IsPlayedToCompletion(userData.Played, userData.PlaybackPositionTicks))
