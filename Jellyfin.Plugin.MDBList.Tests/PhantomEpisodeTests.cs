@@ -85,4 +85,31 @@ public class PhantomEpisodeTests
         Assert.Contains("episode:tmdb:95479:1:35", phantoms);
         Assert.DoesNotContain("movie:tmdb:603", phantoms);
     }
+
+    [Fact]
+    public void FindPhantomKeys_KeepsRealEpisodesDeletedPastTheSeasonEnd()
+    {
+        // E1-E30 were synced; E6-E30 were deleted, so the local season ends at 5.
+        var snapshot = SnapshotWithSeason(1, 5);
+        var known = new Dictionary<string, KnownSyncItem>(StringComparer.Ordinal);
+        for (var number = 1; number <= 30; number++)
+        {
+            known[$"episode:tmdb:95479:1:{number}"] = new KnownSyncItem { Type = "episode", Ids = Show, Season = 1, Episode = number };
+        }
+
+        var current = new Dictionary<string, KnownSyncItem>(StringComparer.Ordinal);
+        for (var number = 1; number <= 5; number++)
+        {
+            current[$"episode:tmdb:95479:1:{number}"] = known[$"episode:tmdb:95479:1:{number}"];
+        }
+
+        var phantoms = SyncPayloadBuilder.FindPhantomKeys(
+            known,
+            current,
+            item => item.Type == "episode" && snapshot.IsImplausibleEpisode(item.Ids, item.Season, item.Episode));
+
+        // E16-E30 are past 5 + span, but too few to be a misparsed range: the
+        // diff removes them from MDBList.
+        Assert.Empty(phantoms);
+    }
 }

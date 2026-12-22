@@ -35,6 +35,13 @@ public class SyncPayloadBuilder
     /// <summary>Trip threshold = max(this, knownCount * RemovalMaxFraction).</summary>
     internal const int RemovalMinBatch = 15;
 
+    /// <summary>
+    /// The fewest implausible episodes one show season must leave in sync
+    /// state before they're taken for a misparsed range and dropped without a
+    /// removal -- see <see cref="FindPhantomKeys"/>.
+    /// </summary>
+    internal const int PhantomRunMin = 100;
+
     private static readonly JsonSerializerOptions IdsSerializerOptions = new()
     {
         DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
@@ -195,7 +202,12 @@ public class SyncPayloadBuilder
 
     /// <summary>
     /// The remembered keys that are gone from the current state and that
-    /// <paramref name="isPhantom"/> flags as impossible.
+    /// <paramref name="isPhantom"/> flags as impossible, counted per show
+    /// season: only a season with at least <see cref="PhantomRunMin"/> of them
+    /// is dropped. A misparsed range leaves a long run of numbers; real
+    /// episodes deleted past the season's local end are far fewer, and are
+    /// left to the diff to remove from MDBList (a removal of one MDBList never
+    /// stored is harmless).
     /// </summary>
     /// <param name="known">The remembered items.</param>
     /// <param name="currentItems">The current state.</param>
@@ -206,16 +218,23 @@ public class SyncPayloadBuilder
         IReadOnlyDictionary<string, KnownSyncItem> currentItems,
         Func<KnownSyncItem, bool> isPhantom)
     {
-        var keys = new List<string>();
+        var bySeason = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var (key, item) in known)
         {
             if (!currentItems.ContainsKey(key) && isPhantom(item))
             {
+                var season = ItemKeys.CanonicalEpisodeKey(item.Ids, item.Season, 0) ?? key;
+                if (!bySeason.TryGetValue(season, out var keys))
+                {
+                    keys = new List<string>();
+                    bySeason[season] = keys;
+                }
+
                 keys.Add(key);
             }
         }
 
-        return keys;
+        return bySeason.Values.Where(keys => keys.Count >= PhantomRunMin).SelectMany(keys => keys).ToList();
     }
 
     private async Task PersistPushedChunkAsync(Guid userId, SyncCategory category, IReadOnlyCollection<KnownSyncItem> chunk, CancellationToken cancellationToken)
