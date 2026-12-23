@@ -156,12 +156,21 @@ public class RatingsSync
             return await PullFullAsync(userId, accessToken, user, snapshot, serverTime, cancellationToken).ConfigureAwait(false);
         }
 
+        // 1.0.0.22 asked for a full pull to retry a refused rating; the item is
+        // retried alone now, and a full pull isn't needed for it
         if (await _stateStore.GetFullReconcilePendingAsync(userId, Category, cancellationToken).ConfigureAwait(false))
         {
-            _logger.LogDebug("MDBList Sync: ratings pull for user {UserName} has ratings Jellyfin refused to save in an earlier run - running full pull", user.Username);
-            return await PullFullAsync(userId, accessToken, user, snapshot, serverTime, cancellationToken).ConfigureAwait(false);
+            await _stateStore.SetFullReconcilePendingAsync(userId, Category, false, cancellationToken).ConfigureAwait(false);
         }
 
+        var retried = 0;
+        var retry = await _stateStore.GetRetryItemsAsync(userId, Category, cancellationToken).ConfigureAwait(false);
+        if (retry.Count > 0)
+        {
+            retried = await PullRetryAsync(userId, accessToken, user, snapshot, retry, cancellationToken).ConfigureAwait(false);
+        }
+
+        PullResult result;
         var journal = await _apiClient.FetchJournalAsync(accessToken, since, JournalPageSize, cancellationToken).ConfigureAwait(false);
         if (journal.RequiresFullSync)
         {
@@ -169,20 +178,124 @@ public class RatingsSync
                 "MDBList Sync: ratings pull cursor {Since} for user {UserName} is outside journal retention - running full pull",
                 since,
                 user.Username);
-            return await PullFullAsync(userId, accessToken, user, snapshot, serverTime, cancellationToken).ConfigureAwait(false);
+            result = await PullFullAsync(userId, accessToken, user, snapshot, serverTime, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            _logger.LogDebug(
+                "MDBList Sync: ratings pull cursor {Since} for user {UserName} - running incremental pull ({Count} journal entries)",
+                since,
+                user.Username,
+                journal.Entries.Count);
+            result = await PullIncrementalAsync(userId, user, journal.Entries, snapshot, serverTime, cancellationToken).ConfigureAwait(false);
         }
 
-        _logger.LogDebug(
-            "MDBList Sync: ratings pull cursor {Since} for user {UserName} - running incremental pull ({Count} journal entries)",
-            since,
-            user.Username,
-            journal.Entries.Count);
-        return await PullIncrementalAsync(userId, user, journal.Entries, snapshot, serverTime, cancellationToken).ConfigureAwait(false);
+        result.PulledApplied += retried;
+        return result;
+    }
+
+    /// <summary>
+    /// What a retry of <paramref name="retry"/> applies: for each stored item
+    /// whose Jellyfin rating is still the one it had when the save was refused,
+    /// MDBList's rating for it now (0 if the list no longer has it). Anything
+    /// else is a change made in Jellyfin since, which the push sends. No other
+    /// item is in it.
+    /// </summary>
+    /// <param name="snapshot">The library snapshot.</param>
+    /// <param name="data">MDBList's ratings list.</param>
+    /// <param name="retry">The stored retry items, keyed by canonical id.</param>
+    /// <returns>Each item to apply and the rating to write.</returns>
+    internal static List<(SnapshotItem Record, int Rating)> PlanRetry(LibrarySnapshot snapshot, SyncItemsResult data, IReadOnlyDictionary<string, RetryItem> retry)
+    {
+        var remote = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var entry in data.Movies)
+        {
+            var ids = entry.Movie?.Ids;
+            var match = ids is null || ids.IsEmpty ? null : snapshot.FindMovie(ids);
+            var key = match is null ? null : CanonicalKey(match);
+            if (key is not null)
+            {
+                remote[key] = entry.Rating ?? 0;
+            }
+        }
+
+        foreach (var entry in data.Episodes)
+        {
+            var showIds = entry.Episode?.Show?.Ids;
+            var match = showIds is null || showIds.IsEmpty
+                ? null
+                : snapshot.FindEpisode(showIds, entry.Episode?.Season, entry.Episode?.Number, entry.Episode?.Ids);
+            var key = match is null ? null : CanonicalKey(match);
+            if (key is not null)
+            {
+                remote[key] = entry.Rating ?? 0;
+            }
+        }
+
+        var plan = new List<(SnapshotItem Record, int Rating)>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var record in snapshot.Movies.Concat(snapshot.Episodes))
+        {
+            var key = CanonicalKey(record);
+            if (key is not null && retry.TryGetValue(key, out var item) && seen.Add(key)
+                && ToApiRating(record.Rating) == (item.LocalRating ?? 0))
+            {
+                plan.Add((record, remote.GetValueOrDefault(key)));
+            }
+        }
+
+        return plan;
+    }
+
+    /// <summary>
+    /// Whether an item's Jellyfin rating differs from the one last synced -- a
+    /// change not sent yet, which a pull mustn't overwrite: the next push
+    /// sends it. The activity-triggered pull runs without a push first.
+    /// </summary>
+    /// <param name="localRating">The item's rating in Jellyfin (1-10, 0 for none).</param>
+    /// <param name="syncedRating">The rating last synced for it, or null if none was.</param>
+    /// <returns>True if Jellyfin has a change not sent yet.</returns>
+    internal static bool IsUnsentLocalChange(int localRating, int? syncedRating)
+    {
+        return localRating != (syncedRating ?? 0);
+    }
+
+    /// <summary>
+    /// Retries the ratings Jellyfin refused in an earlier pull, and only them (see
+    /// <see cref="PlanRetry"/>). A second refusal isn't kept: one rating that
+    /// is always refused would otherwise be fetched for on every pull.
+    /// </summary>
+    private async Task<int> PullRetryAsync(Guid userId, string accessToken, User user, LibrarySnapshot snapshot, Dictionary<string, RetryItem> retry, CancellationToken cancellationToken)
+    {
+        var data = await _apiClient.FetchSyncItemsAsync(accessToken, Endpoint, mediatype: null, since: null, extended: null, JournalPageSize, cancellationToken)
+            .ConfigureAwait(false);
+
+        var known = await _stateStore.GetKnownItemsAsync(userId, Category, cancellationToken).ConfigureAwait(false);
+        var changes = new PulledRatingChanges(known);
+        var applied = 0;
+        try
+        {
+            foreach (var (record, rating) in PlanRetry(snapshot, data, retry))
+            {
+                if (ApplyRating(user, record, rating, changes))
+                {
+                    applied++;
+                }
+            }
+        }
+        finally
+        {
+            await PersistPulledStateAsync(userId, changes, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        await _stateStore.RemoveRetryItemsAsync(userId, Category, retry.Keys.ToList(), cancellationToken).ConfigureAwait(false);
+        _logger.LogDebug("MDBList Sync: ratings pull for user {UserName} retried {Count} items, applied {Applied}", user.Username, retry.Count, applied);
+        return applied;
     }
 
     private async Task<PullResult> PullFullAsync(Guid userId, string accessToken, User user, LibrarySnapshot snapshot, string? serverTime, CancellationToken cancellationToken)
     {
-        var changes = new PulledRatingChanges();
+        var changes = new PulledRatingChanges(await _stateStore.GetKnownItemsAsync(userId, Category, cancellationToken).ConfigureAwait(false));
         try
         {
             return await PullFullCoreAsync(userId, accessToken, user, snapshot, serverTime, changes, cancellationToken).ConfigureAwait(false);
@@ -242,12 +355,9 @@ public class RatingsSync
         }
 
         await PersistPulledStateAsync(userId, changes, cancellationToken).ConfigureAwait(false);
-        // A rating refused here, in a full pull, isn't flagged again: this was
-        // the retry, and one rating that is always refused would otherwise
-        // make every run a full pull. Cleared before the cursor moves, which
-        // is safe: if the run stops between the two, the next one reads the
-        // journal from the old cursor again.
-        await _stateStore.SetFullReconcilePendingAsync(userId, Category, false, cancellationToken).ConfigureAwait(false);
+        // Stored before the cursor moves, so an interrupted run can't move it
+        // without them
+        await _stateStore.AddRetryItemsAsync(userId, Category, changes.Retry, cancellationToken).ConfigureAwait(false);
         await _stateStore.SetSyncedAtAsync(userId, Category, serverTime ?? NowIso(), cancellationToken).ConfigureAwait(false);
         return new PullResult { PulledApplied = applied, Mode = "full" };
     }
@@ -260,7 +370,7 @@ public class RatingsSync
         string? serverTime,
         CancellationToken cancellationToken)
     {
-        var changes = new PulledRatingChanges();
+        var changes = new PulledRatingChanges(await _stateStore.GetKnownItemsAsync(userId, Category, cancellationToken).ConfigureAwait(false));
         try
         {
             return await PullIncrementalCoreAsync(userId, user, entries, snapshot, serverTime, changes, cancellationToken).ConfigureAwait(false);
@@ -324,13 +434,10 @@ public class RatingsSync
         }
 
         await PersistPulledStateAsync(userId, changes, cancellationToken).ConfigureAwait(false);
-        if (changes.RetryInFullPull)
-        {
-            // The cursor moves past a rating Jellyfin refused to save: a full
-            // pull on the next run applies it again. Set first, so an
-            // interrupted run can't move the cursor without it.
-            await _stateStore.SetFullReconcilePendingAsync(userId, Category, true, cancellationToken).ConfigureAwait(false);
-        }
+        // The cursor moves past a rating Jellyfin refused to save: the next pull
+        // retries that item alone. Stored first, so an interrupted run can't
+        // move the cursor without it.
+        await _stateStore.AddRetryItemsAsync(userId, Category, changes.Retry, cancellationToken).ConfigureAwait(false);
 
         await _stateStore.SetSyncedAtAsync(userId, Category, serverTime ?? NowIso(), cancellationToken).ConfigureAwait(false);
 
@@ -348,17 +455,33 @@ public class RatingsSync
         // one batch): compare against that, not the pre-pull snapshot.
         var localRating = changes.Current.TryGetValue(match.ItemId, out var current) ? current : ToApiRating(match.Rating);
         var alreadyMatches = localRating == rating;
+        var key = CanonicalKey(match);
         if (!alreadyMatches)
         {
+            // Rated in Jellyfin and not sent yet: local wins, the push sends it
+            var synced = key is null
+                ? null
+                : changes.Upserts.TryGetValue(key, out var upserted) ? upserted.Rating
+                : changes.Removed.Contains(key) ? 0
+                : changes.Known.TryGetValue(key, out var known) ? known.Rating : null;
+            if (IsUnsentLocalChange(localRating, synced))
+            {
+                _logger.LogDebug("MDBList Sync: ratings pull skipped {Type} '{Title}' - rated in Jellyfin since the last sync, sent on the next one", match.Type, match.Title);
+                return false;
+            }
+
             // A save Jellyfin refused (logged), or an item gone since the
             // snapshot: not recorded as synced, so nothing is pushed back. A
-            // refused rating is retried by a full pull on the next run (an
-            // incremental one has moved past it). A refused un-rate isn't: the
-            // full pull only lists the ratings MDBList has, so it couldn't.
+            // refused save is retried alone by the next pull (an incremental
+            // one has moved past it).
             var outcome = SetRating(user, match.ItemId, rating);
             if (outcome != WriteOutcome.Saved)
             {
-                changes.RetryInFullPull |= outcome == WriteOutcome.Failed && rating > 0;
+                if (outcome == WriteOutcome.Failed && key is not null)
+                {
+                    changes.Retry[key] = new RetryItem { LocalRating = localRating };
+                }
+
                 return false;
             }
 
@@ -370,7 +493,6 @@ public class RatingsSync
         // a new local one and pushes it back -- undoing a later remote change.
         // Also when it already matched (e.g. applied by an earlier, interrupted
         // pull), so a retry heals the record.
-        var key = CanonicalKey(match);
         if (key is not null)
         {
             if (rating > 0)
@@ -503,8 +625,14 @@ public class RatingsSync
     /// Known-items changes from one pull run: items it rated in Jellyfin
     /// (upserts) and unrated (removed).
     /// </summary>
-    private sealed class PulledRatingChanges
+    private sealed class PulledRatingChanges(Dictionary<string, KnownSyncItem> known)
     {
+        /// <summary>
+        /// Gets the known items as the run started, to tell a rating changed
+        /// in Jellyfin and not sent yet (see <see cref="IsUnsentLocalChange"/>).
+        /// </summary>
+        public Dictionary<string, KnownSyncItem> Known { get; } = known;
+
         public Dictionary<string, KnownSyncItem> Upserts { get; } = new(StringComparer.Ordinal);
 
         public HashSet<string> Removed { get; } = new(StringComparer.Ordinal);
@@ -516,9 +644,8 @@ public class RatingsSync
         public Dictionary<Guid, int> Current { get; } = new();
 
         /// <summary>
-        /// Gets or sets a value indicating whether Jellyfin refused to save a
-        /// rating, so the next run must pull in full to apply it again.
+        /// Gets the ratings Jellyfin refused to save, for the next pull to retry alone.
         /// </summary>
-        public bool RetryInFullPull { get; set; }
+        public Dictionary<string, RetryItem> Retry { get; } = new(StringComparer.Ordinal);
     }
 }
