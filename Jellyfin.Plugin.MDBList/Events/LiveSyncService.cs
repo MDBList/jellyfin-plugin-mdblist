@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -232,6 +233,11 @@ public class LiveSyncService
         catch (MDBListApiException ex)
         {
             _logger.LogDebug(ex, "MDBList live push failed");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The sync state couldn't be read: the next full sync sends this change
+            _logger.LogWarning(ex, "MDBList live push for {Item} failed", item.Name);
         }
     }
 

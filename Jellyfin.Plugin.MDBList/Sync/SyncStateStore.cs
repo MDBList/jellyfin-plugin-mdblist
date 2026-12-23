@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -28,6 +29,11 @@ namespace Jellyfin.Plugin.MDBList.Sync;
 public sealed class SyncStateStore : IDisposable
 {
     private const string FileName = "sync_state.json";
+
+    // How many times a read that fails (not for a missing file) is tried
+    private const int ReadAttempts = 3;
+
+    private static readonly TimeSpan ReadRetryDelay = TimeSpan.FromMilliseconds(200);
 
     // Every collection/dictionary in SyncStateFile's object graph is exposed
     // get-only to satisfy CA2227/CA1002 -- but System.Text.Json does NOT
@@ -489,18 +495,48 @@ public sealed class SyncStateStore : IDisposable
 
     private async Task<SyncStateFile> LoadFromDiskAsync(CancellationToken cancellationToken)
     {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                using var stream = File.OpenRead(_filePath);
+                var loaded = await JsonSerializer.DeserializeAsync<SyncStateFile>(stream, SerializerOptions, cancellationToken).ConfigureAwait(false);
+                return loaded ?? new SyncStateFile();
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // No file yet: the first sync
+                return new SyncStateFile();
+            }
+            catch (JsonException)
+            {
+                // Not state at all: kept aside for a look, and the next sync
+                // starts over from MDBList
+                MoveAside();
+                return new SyncStateFile();
+            }
+            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < ReadAttempts)
+            {
+                // E.g. briefly locked by a backup or virus scan: tried again.
+                // Past the last attempt the error is thrown, failing this
+                // operation -- starting over from an empty state instead would
+                // be written over the real one by the next change, losing what
+                // was synced: an unwatch or un-rate not sent yet would then come
+                // back from MDBList.
+                await Task.Delay(ReadRetryDelay, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private void MoveAside()
+    {
         try
         {
-            using var stream = File.OpenRead(_filePath);
-            var loaded = await JsonSerializer.DeserializeAsync<SyncStateFile>(stream, SerializerOptions, cancellationToken).ConfigureAwait(false);
-            return loaded ?? new SyncStateFile();
+            File.Move(_filePath, _filePath + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture), overwrite: true);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // No file yet (first run) or an unreadable one -- start fresh
-            // rather than fail the whole plugin; a corrupt state file forces
-            // a full reconciliation on the next sync, which is safe by design.
-            return new SyncStateFile();
+            // Best effort: it holds nothing usable either way
         }
     }
 

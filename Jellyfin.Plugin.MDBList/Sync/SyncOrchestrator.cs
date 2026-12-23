@@ -181,7 +181,16 @@ public sealed class SyncOrchestrator : IDisposable
                 continue;
             }
 
-            anyRan |= await RunForUserAsync(user, config, allowRemovals, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                anyRan |= await RunForUserAsync(user, config, allowRemovals, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Not an API error (those are handled inside), e.g. the state
+                // file can't be read -- still let the other users sync
+                _logger.LogError(ex, "MDBList Sync: run failed for user {User}", user.Username);
+            }
         }
 
         return anyRan;
@@ -389,7 +398,15 @@ public sealed class SyncOrchestrator : IDisposable
                 continue;
             }
 
-            anyRan |= await CheckActivityForUserAsync(user, config, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                anyRan |= await CheckActivityForUserAsync(user, config, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // E.g. the state file can't be read -- still check the other users
+                _logger.LogError(ex, "MDBList Sync: activity check failed for user {User}", user.Username);
+            }
         }
 
         return anyRan;
