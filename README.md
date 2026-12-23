@@ -28,8 +28,9 @@ an equivalent Kodi addon.
 - An item Jellyfin can't save watched status or a rating for is skipped
   with a warning in the log (naming the item and its user data keys), and
   the rest of the sync carries on. The next sync tries that item once
-  more, on its own (for watched status, the daily one or "Sync now"); if
-  Jellyfin refuses it again, it stays out of sync until it's changed again
+  more, on its own (for watched status, the daily one or "Sync now"),
+  unless you've changed it in Jellyfin since -- that change is sent to
+  MDBList instead. If Jellyfin refuses it again, it stays out of sync until it's changed again
   after its metadata is fixed
 - A change you make in Jellyfin isn't overwritten by what a sync pulls
   from MDBList before it's sent, including one made while a sync is
