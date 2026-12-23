@@ -246,6 +246,57 @@ public class WatchedSync
     }
 
     /// <summary>
+    /// Every id key MDBList's list names: each entry under all of its ids, as
+    /// the library snapshot indexes them.
+    /// </summary>
+    /// <param name="data">MDBList's watched list.</param>
+    /// <returns>The index keys.</returns>
+    internal static HashSet<string> RemoteIndexKeys(SyncItemsResult data)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in data.Movies)
+        {
+            if (entry.Movie?.Ids is { } ids)
+            {
+                keys.UnionWith(ItemKeys.AllMovieIndexKeys(ids));
+            }
+        }
+
+        foreach (var entry in data.Episodes)
+        {
+            if (entry.Episode?.Show?.Ids is { } showIds)
+            {
+                keys.UnionWith(ItemKeys.AllEpisodeIndexKeys(showIds, entry.Episode.Season, entry.Episode.Number));
+            }
+
+            if (entry.Episode?.Ids is { } episodeIds)
+            {
+                keys.UnionWith(ItemKeys.AllEpisodeIdIndexKeys(episodeIds));
+            }
+        }
+
+        return keys;
+    }
+
+    /// <summary>
+    /// Whether any of the item's ids is on MDBList's list -- not just the one
+    /// the list was matched to the library by.
+    /// </summary>
+    /// <param name="record">The library item.</param>
+    /// <param name="remoteKeys">See <see cref="RemoteIndexKeys"/>.</param>
+    /// <returns>True if the list has the item.</returns>
+    internal static bool IsListedRemotely(SnapshotItem record, HashSet<string> remoteKeys)
+    {
+        if (record.Type == "movie")
+        {
+            return ItemKeys.AllMovieIndexKeys(record.Ids).Any(remoteKeys.Contains);
+        }
+
+        return ItemKeys.AllEpisodeIndexKeys(record.Ids, record.Season, record.EpisodeNumber).Any(remoteKeys.Contains)
+            || (record.EpisodeIds is not null && ItemKeys.AllEpisodeIdIndexKeys(record.EpisodeIds).Any(remoteKeys.Contains));
+    }
+
+    /// <summary>
     /// What a retry of <paramref name="retry"/> applies: a watch for each
     /// stored item on MDBList's list, and an unwatch for each stored refused
     /// unwatch the list no longer has. No other item is in it.
@@ -439,7 +490,14 @@ public class WatchedSync
             locallyWatched.Clear();
         }
 
-        var candidateRemovals = locallyWatched.Where(w => !matchedKeys.Contains(w.Key)).ToList();
+        // A title in the library twice (e.g. one entry with only a TMDb id,
+        // one with only an IMDb id) is matched to just one of them above:
+        // any of its ids on the list counts it as listed, so the other isn't
+        // unwatched.
+        var remoteKeys = RemoteIndexKeys(data);
+        var candidateRemovals = locallyWatched
+            .Where(w => !matchedKeys.Contains(w.Key) && !IsListedRemotely(w.Record, remoteKeys))
+            .ToList();
         var holdRemovals = candidateRemovals.Count > 0
             && ShouldHoldPullRemovals(data.Movies.Count + data.Episodes.Count, candidateRemovals.Count, locallyWatched.Count, trusted);
 
