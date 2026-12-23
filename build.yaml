@@ -1,7 +1,7 @@
 ---
 name: "MDBList"
 guid: "cbca79d7-ecde-4030-833c-3862f3c3a737"
-version: "1.0.0.22"
+version: "1.0.0.23"
 targetAbi: "10.11.0.0"
 framework: "net9.0"
 overview: "Two-way sync of watched status and ratings, plus collection sync, against MDBList"
@@ -15,6 +15,16 @@ owner: "linaspurinis"
 artifacts:
 - "Jellyfin.Plugin.MDBList.dll"
 changelog: >
+  1.0.0.23: One watched or rating change Jellyfin refused no longer makes
+  the next sync re-check everything, which could unwatch titles MDBList
+  doesn't list and undo rating changes not sent to MDBList yet: only that
+  item is tried again. A rating changed in Jellyfin is no longer
+  overwritten by MDBList's before it's sent, including one changed while a
+  sync runs. A full sync (for example after the server was off for over a
+  month) no longer unwatches titles MDBList couldn't identify, or a second
+  library entry of a listed title.
+
+
   1.0.0.22: On Jellyfin 12, watched status and ratings are now saved on a
   fresh copy of the item, so a library scan during playback no longer
   makes a sync write stale state back (thanks to Kyrunner, PR #6). A
