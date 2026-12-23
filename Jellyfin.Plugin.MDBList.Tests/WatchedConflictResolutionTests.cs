@@ -18,27 +18,45 @@ public class WatchedConflictResolutionTests
     [Fact]
     public void Add_RemoteNewerThanLocal_Applies()
     {
-        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: false, localPlayCount: 1, localTs: Earlier, remoteTs: Later));
+        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: false, localWatched: true, localTs: Earlier, remoteTs: Later));
     }
 
     [Fact]
     public void Add_LocalNewerThanRemote_DoesNotApply()
     {
-        Assert.False(WatchedSync.ShouldApplyRemoteWatched(removed: false, localPlayCount: 1, localTs: Later, remoteTs: Earlier));
+        Assert.False(WatchedSync.ShouldApplyRemoteWatched(removed: false, localWatched: true, localTs: Later, remoteTs: Earlier));
     }
 
     [Fact]
     public void Add_ExactTie_RemoteWins()
     {
-        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: false, localPlayCount: 1, localTs: Earlier, remoteTs: Earlier));
+        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: false, localWatched: true, localTs: Earlier, remoteTs: Earlier));
     }
 
     [Fact]
     public void Add_LocalNotYetWatched_AlwaysApplies()
     {
-        // PlayCount 0 means there's no local timestamp to conflict with,
-        // regardless of what localTs itself happens to hold.
-        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: false, localPlayCount: 0, localTs: Later, remoteTs: Earlier));
+        // Not watched here: no local watch to conflict with, whatever localTs
+        // holds -- e.g. a play started after the remote watch and stopped
+        // partway, which Jellyfin counts and dates but doesn't mark played
+        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: false, localWatched: false, localTs: Later, remoteTs: Earlier));
+    }
+
+    [Fact]
+    public void Remove_ItemPlayedPartwayOnly_IsAlreadyUnwatched()
+    {
+        // A partial play leaves a play count and a newer date, but nothing to unwatch
+        Assert.False(WatchedSync.ShouldApplyRemoteWatched(removed: true, localWatched: false, localTs: Later, remoteTs: Earlier));
+    }
+
+    [Fact]
+    public void LaterOf_TakesTheNewerDate()
+    {
+        Assert.Equal(Later, WatchedSync.LaterOf(Later, Earlier));
+        Assert.Equal(Later, WatchedSync.LaterOf(Earlier, Later));
+        Assert.Equal(Later, WatchedSync.LaterOf(null, Later));
+        Assert.Equal(Earlier, WatchedSync.LaterOf(Earlier, null));
+        Assert.Null(WatchedSync.LaterOf(null, null));
     }
 
     [Theory]
@@ -50,60 +68,60 @@ public class WatchedConflictResolutionTests
         var localTs = localTsRaw is null ? (DateTime?)null : DateTime.Parse(localTsRaw, System.Globalization.CultureInfo.InvariantCulture);
         var remoteTs = remoteTsRaw is null ? (DateTime?)null : DateTime.Parse(remoteTsRaw, System.Globalization.CultureInfo.InvariantCulture);
 
-        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: false, localPlayCount: 1, localTs, remoteTs));
+        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: false, localWatched: true, localTs, remoteTs));
     }
 
     [Fact]
     public void Remove_RemoteNewerThanLocal_Applies()
     {
-        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: true, localPlayCount: 1, localTs: Earlier, remoteTs: Later));
+        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: true, localWatched: true, localTs: Earlier, remoteTs: Later));
     }
 
     [Fact]
     public void Remove_LocalNewerThanRemote_DoesNotApply()
     {
-        Assert.False(WatchedSync.ShouldApplyRemoteWatched(removed: true, localPlayCount: 1, localTs: Later, remoteTs: Earlier));
+        Assert.False(WatchedSync.ShouldApplyRemoteWatched(removed: true, localWatched: true, localTs: Later, remoteTs: Earlier));
     }
 
     [Fact]
     public void Remove_ExactTie_RemoteWins()
     {
-        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: true, localPlayCount: 1, localTs: Earlier, remoteTs: Earlier));
+        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: true, localWatched: true, localTs: Earlier, remoteTs: Earlier));
     }
 
     [Fact]
     public void Remove_AlreadyUnwatchedLocally_IsNoOp()
     {
-        Assert.False(WatchedSync.ShouldApplyRemoteWatched(removed: true, localPlayCount: 0, localTs: null, remoteTs: Later));
+        Assert.False(WatchedSync.ShouldApplyRemoteWatched(removed: true, localWatched: false, localTs: null, remoteTs: Later));
     }
 
     [Fact]
     public void Remove_MissingRemoteTimestamp_Applies()
     {
-        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: true, localPlayCount: 1, localTs: Earlier, remoteTs: null));
+        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: true, localWatched: true, localTs: Earlier, remoteTs: null));
     }
 
     [Fact]
     public void AlreadyWatchedAt_SameSecond_IsNoOp()
     {
-        Assert.True(WatchedSync.IsAlreadyWatchedAt(localPlayCount: 1, localTs: Earlier.AddMilliseconds(400), remoteTs: Earlier));
+        Assert.True(WatchedSync.IsAlreadyWatchedAt(localWatched: true, localTs: Earlier.AddMilliseconds(400), remoteTs: Earlier));
     }
 
     [Fact]
     public void AlreadyWatchedAt_DifferentTimestamp_IsNotNoOp()
     {
-        Assert.False(WatchedSync.IsAlreadyWatchedAt(localPlayCount: 1, localTs: Earlier, remoteTs: Earlier.AddSeconds(1)));
+        Assert.False(WatchedSync.IsAlreadyWatchedAt(localWatched: true, localTs: Earlier, remoteTs: Earlier.AddSeconds(1)));
     }
 
     [Fact]
     public void AlreadyWatchedAt_NotWatchedLocally_IsNotNoOp()
     {
-        Assert.False(WatchedSync.IsAlreadyWatchedAt(localPlayCount: 0, localTs: Earlier, remoteTs: Earlier));
+        Assert.False(WatchedSync.IsAlreadyWatchedAt(localWatched: false, localTs: Earlier, remoteTs: Earlier));
     }
 
     [Fact]
     public void AlreadyWatchedAt_MissingTimestamp_IsNotNoOp()
     {
-        Assert.False(WatchedSync.IsAlreadyWatchedAt(localPlayCount: 1, localTs: null, remoteTs: Earlier));
+        Assert.False(WatchedSync.IsAlreadyWatchedAt(localWatched: true, localTs: null, remoteTs: Earlier));
     }
 }

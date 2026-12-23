@@ -41,7 +41,7 @@ public class SnapshotDriftTests
         var now = new LocalWatchState(true, 2, Rewatched);
 
         // Against the snapshot the remote removal wins...
-        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: true, snapshot.PlayCount, snapshot.LastPlayed, RemovedOnMdbList));
+        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: true, snapshot.Played, snapshot.LastPlayed, RemovedOnMdbList));
 
         // ...but the item was re-watched since, so the write is skipped
         Assert.True(WatchedSync.HasChangedSince(snapshot, now));
@@ -55,7 +55,7 @@ public class SnapshotDriftTests
         var snapshot = new LocalWatchState(true, 1, Watched);
         var now = new LocalWatchState(false, 0, Watched);
 
-        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: false, now.PlayCount, now.LastPlayed, RemovedOnMdbList));
+        Assert.True(WatchedSync.ShouldApplyRemoteWatched(removed: false, now.Played, now.LastPlayed, RemovedOnMdbList));
         Assert.True(WatchedSync.HasChangedSince(snapshot, now));
     }
 
