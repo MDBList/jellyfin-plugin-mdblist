@@ -200,28 +200,131 @@ public class WatchedSync
             return await PullFullAsync(userId, accessToken, user, snapshot, serverTime, trusted: false, cancellationToken, seed: true).ConfigureAwait(false);
         }
 
+        // Items an earlier pull couldn't apply are retried alone, on a
+        // trusted run: an unwatch retry reads "not on MDBList's list", the
+        // same shape as a full pull's removals
+        var retried = 0;
+        if (trusted)
+        {
+            var retry = await _stateStore.GetRetryItemsAsync(userId, Category, cancellationToken).ConfigureAwait(false);
+            if (retry.Count > 0)
+            {
+                retried = await PullRetryAsync(userId, accessToken, user, snapshot, serverTime, retry, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        PullResult result;
         if (trusted && await _stateStore.GetFullReconcilePendingAsync(userId, Category, cancellationToken).ConfigureAwait(false))
         {
-            _logger.LogDebug("MDBList Sync: watched pull for user {UserName} has held removals or skipped changes from an earlier run - running full pull", user.Username);
-            return await PullFullAsync(userId, accessToken, user, snapshot, serverTime, trusted, cancellationToken).ConfigureAwait(false);
+            _logger.LogDebug("MDBList Sync: watched pull for user {UserName} has held removals from an earlier run - running full pull", user.Username);
+            result = await PullFullAsync(userId, accessToken, user, snapshot, serverTime, trusted, cancellationToken).ConfigureAwait(false);
         }
-
-        var journal = await _apiClient.FetchJournalAsync(accessToken, since, JournalPageSize, cancellationToken).ConfigureAwait(false);
-        if (journal.RequiresFullSync)
+        else
         {
-            _logger.LogDebug(
-                "MDBList Sync: watched pull cursor {Since} for user {UserName} is outside journal retention - running full pull",
-                since,
-                user.Username);
-            return await PullFullAsync(userId, accessToken, user, snapshot, serverTime, trusted, cancellationToken).ConfigureAwait(false);
+            var journal = await _apiClient.FetchJournalAsync(accessToken, since, JournalPageSize, cancellationToken).ConfigureAwait(false);
+            if (journal.RequiresFullSync)
+            {
+                _logger.LogDebug(
+                    "MDBList Sync: watched pull cursor {Since} for user {UserName} is outside journal retention - running full pull",
+                    since,
+                    user.Username);
+                result = await PullFullAsync(userId, accessToken, user, snapshot, serverTime, trusted, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                _logger.LogDebug(
+                    "MDBList Sync: watched pull cursor {Since} for user {UserName} - running incremental pull ({Count} journal entries)",
+                    since,
+                    user.Username,
+                    journal.Entries.Count);
+                result = await PullIncrementalAsync(userId, user, journal.Entries, snapshot, serverTime, cancellationToken).ConfigureAwait(false);
+            }
         }
 
-        _logger.LogDebug(
-            "MDBList Sync: watched pull cursor {Since} for user {UserName} - running incremental pull ({Count} journal entries)",
-            since,
-            user.Username,
-            journal.Entries.Count);
-        return await PullIncrementalAsync(userId, user, journal.Entries, snapshot, serverTime, cancellationToken).ConfigureAwait(false);
+        result.PulledApplied += retried;
+        return result;
+    }
+
+    /// <summary>
+    /// What a retry of <paramref name="retry"/> applies: a watch for each
+    /// stored item on MDBList's list, and an unwatch for each stored refused
+    /// unwatch the list no longer has. No other item is in it.
+    /// </summary>
+    /// <param name="snapshot">The library snapshot.</param>
+    /// <param name="data">MDBList's watched list.</param>
+    /// <param name="retry">The stored retry items, keyed by canonical id.</param>
+    /// <returns>Each item to apply, whether it's a watch, and the remote watch date.</returns>
+    internal static List<(SnapshotItem Record, bool Watch, string? WatchedAt)> PlanRetry(LibrarySnapshot snapshot, SyncItemsResult data, IReadOnlyDictionary<string, RetryItem> retry)
+    {
+        var plan = new List<(SnapshotItem Record, bool Watch, string? WatchedAt)>();
+        var listed = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var entry in data.Movies)
+        {
+            var ids = entry.Movie?.Ids;
+            var match = ids is null || ids.IsEmpty ? null : snapshot.FindMovie(ids);
+            var key = match is null ? null : CanonicalKey(match);
+            if (key is not null && retry.ContainsKey(key) && listed.Add(key))
+            {
+                plan.Add((match!, true, entry.LastWatchedAt));
+            }
+        }
+
+        foreach (var entry in data.Episodes)
+        {
+            var showIds = entry.Episode?.Show?.Ids;
+            var match = showIds is null || showIds.IsEmpty
+                ? null
+                : snapshot.FindEpisode(showIds, entry.Episode?.Season, entry.Episode?.Number, entry.Episode?.Ids);
+            var key = match is null ? null : CanonicalKey(match);
+            if (key is not null && retry.ContainsKey(key) && listed.Add(key))
+            {
+                plan.Add((match!, true, entry.LastWatchedAt));
+            }
+        }
+
+        foreach (var record in snapshot.Movies.Concat(snapshot.Episodes))
+        {
+            var key = CanonicalKey(record);
+            if (key is not null && retry.TryGetValue(key, out var item) && item.Unwatch && listed.Add(key))
+            {
+                plan.Add((record, false, null));
+            }
+        }
+
+        return plan;
+    }
+
+    /// <summary>
+    /// Retries the items an earlier pull couldn't apply, and only them (see
+    /// <see cref="PlanRetry"/>). A second refusal isn't kept: one item that
+    /// is always refused would otherwise be fetched for on every trusted run.
+    /// </summary>
+    private async Task<int> PullRetryAsync(Guid userId, string accessToken, User user, LibrarySnapshot snapshot, string? serverTime, Dictionary<string, RetryItem> retry, CancellationToken cancellationToken)
+    {
+        var data = await _apiClient.FetchSyncItemsAsync(accessToken, Endpoint, mediatype: null, since: null, extended: null, JournalPageSize, cancellationToken)
+            .ConfigureAwait(false);
+
+        var changes = new PulledStateChanges();
+        var applied = 0;
+        try
+        {
+            foreach (var (record, watch, watchedAt) in PlanRetry(snapshot, data, retry))
+            {
+                if (ApplyWatched(user, record, watch ? "active" : "removed", watch ? watchedAt : serverTime ?? NowIso(), changes))
+                {
+                    applied++;
+                }
+            }
+        }
+        finally
+        {
+            await PersistPulledStateAsync(userId, changes, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        await _stateStore.RemoveRetryItemsAsync(userId, Category, retry.Keys.ToList(), cancellationToken).ConfigureAwait(false);
+        _logger.LogDebug("MDBList Sync: watched pull for user {UserName} retried {Count} items, applied {Applied}", user.Username, retry.Count, applied);
+        return applied;
     }
 
     private async Task<PullResult> PullFullAsync(Guid userId, string accessToken, User user, LibrarySnapshot snapshot, string? serverTime, bool trusted, CancellationToken cancellationToken, bool seed = false)
@@ -376,10 +479,10 @@ public class WatchedSync
         // the next trusted run (see PullAsync) redo this full reconcile.
         //
         // Set before the cursor moves, so an interrupted run can't leave the
-        // cursor past what still needs deciding. A save refused here, in a
-        // full pull, isn't flagged again: it was the retry, and one item that
-        // is always refused would otherwise make every trusted run a full pull.
-        await _stateStore.SetFullReconcilePendingAsync(userId, Category, holdRemovals || changes.RemoteWatchSkipped, cancellationToken).ConfigureAwait(false);
+        // cursor past what still needs deciding. Only held removals need
+        // another full pull; an item this pull couldn't apply is retried alone.
+        await _stateStore.AddRetryItemsAsync(userId, Category, changes.Retry, cancellationToken).ConfigureAwait(false);
+        await _stateStore.SetFullReconcilePendingAsync(userId, Category, holdRemovals, cancellationToken).ConfigureAwait(false);
         await _stateStore.SetSyncedAtAsync(userId, Category, serverTime ?? NowIso(), cancellationToken).ConfigureAwait(false);
 
         return holdRemovals
@@ -518,14 +621,11 @@ public class WatchedSync
         }
 
         await PersistPulledStateAsync(userId, changes, cancellationToken).ConfigureAwait(false);
-        if (changes.SaveRefused || changes.RemoteWatchSkipped)
-        {
-            // The cursor moves past entries left unapplied (a refused save, or
-            // a remote watch no push makes up for): a full pull on the next
-            // trusted run decides them again. Set first, so an interrupted
-            // run can't move the cursor without it.
-            await _stateStore.SetFullReconcilePendingAsync(userId, Category, true, cancellationToken).ConfigureAwait(false);
-        }
+        // The cursor moves past entries left unapplied (a refused save, or a
+        // remote watch no push makes up for): the next trusted run retries
+        // just those items. Stored first, so an interrupted run can't move
+        // the cursor without them.
+        await _stateStore.AddRetryItemsAsync(userId, Category, changes.Retry, cancellationToken).ConfigureAwait(false);
 
         await _stateStore.SetSyncedAtAsync(userId, Category, serverTime ?? NowIso(), cancellationToken).ConfigureAwait(false);
 
@@ -602,15 +702,15 @@ public class WatchedSync
         // new local one and pushes it back -- undoing a later remote unwatch.
         // A save Jellyfin refused (logged), or an item gone since the snapshot,
         // leaves both sides as they were: not recorded as synced, so nothing
-        // is pushed back. A refused save is retried once by a full pull on
-        // the next trusted run (an incremental one has moved past it). An
+        // is pushed back. A refused save is retried once, alone, on the next
+        // trusted run (an incremental pull has moved past it). An
         // item whose watched state changed in Jellyfin after the snapshot is
         // skipped too: that change is newer than anything decided here, and
         // the push sends it -- a watch or a new date (the diff compares
         // dates), or an unwatch. The one change no push carries is a remote
         // watch skipped for an item still unwatched here, whose position or
-        // date only moved: a full pull decides that again, where a play count
-        // of 0 lets the remote watch apply. A full pull would get the others
+        // date only moved: a retry decides that again, where a play count of
+        // 0 lets the remote watch apply. A retry would get the others
         // wrong -- a remote unwatch comes back dated by the server, newer than
         // the local play, and a local unwatch carries no date to win with.
         if (removed)
@@ -618,7 +718,11 @@ public class WatchedSync
             var (outcome, savedLastPlayed) = SetWatched(user, record, local, played: false, playCount: 0, lastPlayedDate: null);
             if (outcome != WriteOutcome.Saved)
             {
-                changes.SaveRefused |= outcome is WriteOutcome.Failed;
+                if (outcome is WriteOutcome.Failed && key is not null)
+                {
+                    changes.Retry[key] = new RetryItem { Unwatch = true };
+                }
+
                 return false;
             }
 
@@ -647,8 +751,11 @@ public class WatchedSync
             var (outcome, savedLastPlayed) = SetWatched(user, record, local, played: true, playCount: Math.Max(localPlayCount, 1), lastPlayedDate: remoteTs ?? localTs);
             if (outcome != WriteOutcome.Saved)
             {
-                changes.SaveRefused |= outcome is WriteOutcome.Failed;
-                changes.RemoteWatchSkipped |= outcome is WriteOutcome.ChangedLocallyStillUnwatched;
+                if (key is not null && (outcome is WriteOutcome.Failed || outcome is WriteOutcome.ChangedLocallyStillUnwatched))
+                {
+                    changes.Retry[key] = new RetryItem { Unwatch = false };
+                }
+
                 return false;
             }
 
@@ -905,16 +1012,10 @@ public class WatchedSync
         public Dictionary<Guid, LocalWatchState> Current { get; } = new();
 
         /// <summary>
-        /// Gets or sets a value indicating whether Jellyfin refused to save a
-        /// pulled change, for a full pull on the next trusted run to retry.
+        /// Gets the items left for the next trusted run to retry alone: a save
+        /// Jellyfin refused, or a remote watch skipped for an item still
+        /// unwatched in Jellyfin (see ApplyWatched).
         /// </summary>
-        public bool SaveRefused { get; set; }
-
-        /// <summary>
-        /// Gets or sets a value indicating whether a remote watch was skipped
-        /// for an item still unwatched in Jellyfin (see ApplyWatched), for a
-        /// full pull on the next trusted run to decide again.
-        /// </summary>
-        public bool RemoteWatchSkipped { get; set; }
+        public Dictionary<string, RetryItem> Retry { get; } = new(StringComparer.Ordinal);
     }
 }

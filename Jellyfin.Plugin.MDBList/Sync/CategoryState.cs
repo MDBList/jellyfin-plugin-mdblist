@@ -26,4 +26,10 @@ public class CategoryState
     /// canonical id (see <see cref="Library.ItemKeys"/>).
     /// </summary>
     public Dictionary<string, KnownSyncItem> KnownItems { get; } = new();
+
+    /// <summary>
+    /// Gets the items a pull couldn't apply, keyed by canonical id, for the
+    /// next pull to retry on their own.
+    /// </summary>
+    public Dictionary<string, RetryItem> RetryItems { get; } = new();
 }

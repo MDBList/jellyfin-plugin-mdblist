@@ -186,6 +186,39 @@ public class LibrarySnapshot
         return ItemKeys.FindEpisodeMatch(_episodeIndex, showIds, season, episode, episodeIds);
     }
 
+    /// <summary>
+    /// Adds one item, indexed by its ids -- for tests, which can't build a
+    /// snapshot from a live library.
+    /// </summary>
+    /// <param name="record">The item.</param>
+    internal void AddForTests(SnapshotItem record)
+    {
+        if (record.Type == "movie")
+        {
+            _movies.Add(record);
+            foreach (var key in ItemKeys.AllMovieIndexKeys(record.Ids))
+            {
+                _movieIndex[key] = record;
+            }
+
+            return;
+        }
+
+        _episodes.Add(record);
+        foreach (var key in ItemKeys.AllEpisodeIndexKeys(record.Ids, record.Season, record.EpisodeNumber))
+        {
+            _episodeIndex[key] = record;
+        }
+
+        if (record.EpisodeIds is not null)
+        {
+            foreach (var key in ItemKeys.AllEpisodeIdIndexKeys(record.EpisodeIds))
+            {
+                _episodeIndex[key] = record;
+            }
+        }
+    }
+
     private void AddMovies(ILibraryManager libraryManager, IUserDataManager userDataManager, User user)
     {
         var query = new InternalItemsQuery
