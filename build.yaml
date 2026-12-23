@@ -15,13 +15,23 @@ owner: "linaspurinis"
 artifacts:
 - "Jellyfin.Plugin.MDBList.dll"
 changelog: >
-  1.0.0.22: Fixed a misnamed multi-episode file (e.g. "S01E06-E4079526")
+  1.0.0.22: On Jellyfin 12, watched status and ratings are now saved on a
+  fresh copy of the item, so a library scan during playback no longer
+  makes a sync write stale state back (thanks to Kyrunner, PR #6). A
+  change you make in Jellyfin while a sync runs is no longer overwritten
+  by what that sync pulls from MDBList. An item Jellyfin refuses to save
+  is tried once more by the next full sync. Collected episodes now carry
+  their own TMDb/TVDB ids, so MDBList collects the right episode where the
+  library numbers them differently from TMDb (#7). Scrobbling moved to
+  MDBList's v2 scrobble API, and sessions show as "Jellyfin (MDBList
+  plugin)". Also fixed a misnamed multi-episode file (e.g. "S01E06-E4079526")
   making sync push millions of non-existent watched episodes to MDBList,
   stalling the first sync for hours. A range wider than 10 episodes is now
   synced as a single episode, with a warning naming the file. Phantom
   episodes an earlier version left in the sync state are cleaned up on the
-  next sync, without sending anything to MDBList. Thanks to tmathura for
-  the report (MDBList/emby-plugin-mdblist#8).
+  next sync, without sending anything to MDBList, while real episodes
+  deleted from the library are still removed. Thanks to tmathura for the
+  report (MDBList/emby-plugin-mdblist#8).
 
 
   1.0.0.21: Fixed the scrobble start not being sent when a client starts
