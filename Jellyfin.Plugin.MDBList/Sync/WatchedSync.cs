@@ -1014,8 +1014,9 @@ public class WatchedSync
         userData.PlayCount = playCount;
 
         // Only overwrite when we have a real value -- on removal this
-        // leaves it untouched, matching Jellyfin's own "mark unplayed"
-        // behavior rather than forcing an empty/invalid date onto the item.
+        // leaves the date of the last play in place (Jellyfin's own "mark
+        // unplayed" clears it). With the play count at 0 the item reads as
+        // unwatched either way.
         if (lastPlayedDate.HasValue)
         {
             userData.LastPlayedDate = lastPlayedDate;
