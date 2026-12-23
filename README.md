@@ -35,6 +35,9 @@ an equivalent Kodi addon.
 - A change you make in Jellyfin isn't overwritten by what a sync pulls
   from MDBList before it's sent, including one made while a sync is
   running: it's sent to MDBList on the next sync
+- Starting a watched title again and stopping partway leaves it watched on
+  MDBList, though Jellyfin shows it unplayed until you finish it: the
+  rewatch is sent when you do
 - A full sync (for example after the server was off for over a month)
   unwatches in Jellyfin only titles MDBList's watched list doesn't have. It
   leaves alone titles MDBList couldn't identify when they were sent
