@@ -597,6 +597,10 @@ public class RatingsSync
         {
             Type = record.Type,
             Ids = record.Ids,
+
+            // Sent as the nested episode's "ids", so MDBList rates the episode
+            // with that id even where the library numbers it differently from TMDb
+            EpisodeIds = record.EpisodeIds,
             Season = record.Season,
             Episode = record.EpisodeNumber,
             Rating = rating,
@@ -608,7 +612,7 @@ public class RatingsSync
         return item.Rating.HasValue ? JsonValue.Create(item.Rating.Value) : null;
     }
 
-    private static Dictionary<string, KnownSyncItem> CurrentRatedItems(LibrarySnapshot snapshot)
+    internal static Dictionary<string, KnownSyncItem> CurrentRatedItems(LibrarySnapshot snapshot)
     {
         var items = new Dictionary<string, KnownSyncItem>(StringComparer.Ordinal);
 

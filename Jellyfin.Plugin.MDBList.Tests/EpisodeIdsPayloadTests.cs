@@ -28,6 +28,28 @@ public class EpisodeIdsPayloadTests
     }
 
     [Fact]
+    public void RatedEpisodes_CarryTheirOwnIds()
+    {
+        // As with watched and collected: MDBList rates the episode with that id,
+        // even where the library numbers it differently from TMDb
+        var snapshot = new Jellyfin.Plugin.MDBList.Library.LibrarySnapshot();
+        snapshot.AddForTests(new Jellyfin.Plugin.MDBList.Library.SnapshotItem
+        {
+            Type = "episode",
+            ItemId = System.Guid.NewGuid(),
+            Ids = new MediaIds { Tmdb = 1429 },
+            EpisodeIds = new MediaIds { Tvdb = 20003 },
+            Season = 1,
+            EpisodeNumber = 3,
+            Rating = 8,
+        });
+
+        var rated = Assert.Single(RatingsSync.CurrentRatedItems(snapshot)).Value;
+
+        Assert.Equal(20003, rated.EpisodeIds?.Tvdb);
+    }
+
+    [Fact]
     public void ScrobbleEpisodeRef_OmitsIdsWhenUnknown()
     {
         var withoutIds = JsonSerializer.Serialize(new ScrobbleEpisodeRef { Number = 3 });
