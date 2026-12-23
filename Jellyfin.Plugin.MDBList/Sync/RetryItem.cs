@@ -1,3 +1,5 @@
+using System;
+
 namespace Jellyfin.Plugin.MDBList.Sync;
 
 /// <summary>
@@ -19,4 +21,24 @@ public class RetryItem
     /// as anything else is a change made in Jellyfin since, which the push sends.
     /// </summary>
     public int? LocalRating { get; set; }
+
+    /// <summary>
+    /// Gets or sets whether Jellyfin had the item played when the pulled
+    /// watched change couldn't be applied. With <see cref="LocalPlayCount"/>
+    /// and <see cref="LocalLastPlayed"/>, the state the retry applies against:
+    /// anything else is a change made in Jellyfin since, which the push sends.
+    /// </summary>
+    public bool? LocalPlayed { get; set; }
+
+    /// <summary>
+    /// Gets or sets Jellyfin's play count when the pulled watched change
+    /// couldn't be applied; null in an entry stored before this was recorded.
+    /// </summary>
+    public int? LocalPlayCount { get; set; }
+
+    /// <summary>
+    /// Gets or sets Jellyfin's last-played date when the pulled watched change
+    /// couldn't be applied.
+    /// </summary>
+    public DateTime? LocalLastPlayed { get; set; }
 }

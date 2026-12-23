@@ -299,7 +299,9 @@ public class WatchedSync
     /// <summary>
     /// What a retry of <paramref name="retry"/> applies: a watch for each
     /// stored item on MDBList's list, and an unwatch for each stored refused
-    /// unwatch the list no longer has. No other item is in it.
+    /// unwatch the list no longer has. No other item is in it, and no item
+    /// whose watched state changed in Jellyfin since it was stored (see
+    /// <see cref="RetryStillApplies"/>).
     /// </summary>
     /// <param name="snapshot">The library snapshot.</param>
     /// <param name="data">MDBList's watched list.</param>
@@ -315,7 +317,7 @@ public class WatchedSync
             var ids = entry.Movie?.Ids;
             var match = ids is null || ids.IsEmpty ? null : snapshot.FindMovie(ids);
             var key = match is null ? null : CanonicalKey(match);
-            if (key is not null && retry.ContainsKey(key) && listed.Add(key))
+            if (key is not null && retry.TryGetValue(key, out var item) && listed.Add(key) && RetryStillApplies(match!, item))
             {
                 plan.Add((match!, true, entry.LastWatchedAt));
             }
@@ -328,7 +330,7 @@ public class WatchedSync
                 ? null
                 : snapshot.FindEpisode(showIds, entry.Episode?.Season, entry.Episode?.Number, entry.Episode?.Ids);
             var key = match is null ? null : CanonicalKey(match);
-            if (key is not null && retry.ContainsKey(key) && listed.Add(key))
+            if (key is not null && retry.TryGetValue(key, out var item) && listed.Add(key) && RetryStillApplies(match!, item))
             {
                 plan.Add((match!, true, entry.LastWatchedAt));
             }
@@ -337,13 +339,49 @@ public class WatchedSync
         foreach (var record in snapshot.Movies.Concat(snapshot.Episodes))
         {
             var key = CanonicalKey(record);
-            if (key is not null && retry.TryGetValue(key, out var item) && item.Unwatch && listed.Add(key))
+            if (key is not null && retry.TryGetValue(key, out var item) && item.Unwatch && listed.Add(key) && RetryStillApplies(record, item))
             {
                 plan.Add((record, false, null));
             }
         }
 
         return plan;
+    }
+
+    /// <summary>
+    /// Whether Jellyfin still has the item as it was when the pulled change
+    /// was stored for a retry. A change since -- a rewatch, an unwatch -- is
+    /// newer than the stored one, and the push sends it. Without this check,
+    /// a retried unwatch, dated by the server at the retry, would clear a
+    /// rewatch MDBList's list doesn't show (not sent, or listed under ids the
+    /// library doesn't match). An entry stored before the state was recorded
+    /// can't be checked: its watch is retried as before (the remote date
+    /// still loses to a newer local play), its unwatch is dropped.
+    /// </summary>
+    /// <param name="record">The library item, as this run's snapshot has it.</param>
+    /// <param name="item">The stored retry item.</param>
+    /// <returns>True if the retry may apply.</returns>
+    internal static bool RetryStillApplies(SnapshotItem record, RetryItem item)
+    {
+        if (item.LocalPlayCount is not { } playCount)
+        {
+            return !item.Unwatch;
+        }
+
+        var stored = new LocalWatchState(item.LocalPlayed ?? playCount > 0, playCount, item.LocalLastPlayed);
+        return !HasChangedSince(stored, new LocalWatchState(record.Played, record.PlayCount, record.LastPlayedDate));
+    }
+
+    /// <summary>
+    /// A retry item for a pulled watched change that couldn't be applied,
+    /// carrying the state Jellyfin had then.
+    /// </summary>
+    /// <param name="unwatch">Whether the change was an unwatch.</param>
+    /// <param name="state">Jellyfin's state when the change couldn't be applied.</param>
+    /// <returns>The retry item.</returns>
+    private static RetryItem WatchedRetry(bool unwatch, LocalWatchState state)
+    {
+        return new RetryItem { Unwatch = unwatch, LocalPlayed = state.Played, LocalPlayCount = state.PlayCount, LocalLastPlayed = state.LastPlayed };
     }
 
     /// <summary>
@@ -776,12 +814,12 @@ public class WatchedSync
         // the local play, and a local unwatch carries no date to win with.
         if (removed)
         {
-            var (outcome, savedLastPlayed) = SetWatched(user, record, local, played: false, playCount: 0, lastPlayedDate: null);
+            var (outcome, savedLastPlayed, found) = SetWatched(user, record, local, played: false, playCount: 0, lastPlayedDate: null);
             if (outcome != WriteOutcome.Saved)
             {
                 if (outcome is WriteOutcome.Failed && key is not null)
                 {
-                    changes.Retry[key] = new RetryItem { Unwatch = true };
+                    changes.Retry[key] = WatchedRetry(unwatch: true, found);
                 }
 
                 return false;
@@ -809,12 +847,12 @@ public class WatchedSync
         }
         else
         {
-            var (outcome, savedLastPlayed) = SetWatched(user, record, local, played: true, playCount: Math.Max(localPlayCount, 1), lastPlayedDate: remoteTs ?? localTs);
+            var (outcome, savedLastPlayed, found) = SetWatched(user, record, local, played: true, playCount: Math.Max(localPlayCount, 1), lastPlayedDate: remoteTs ?? localTs);
             if (outcome != WriteOutcome.Saved)
             {
                 if (key is not null && (outcome is WriteOutcome.Failed || outcome is WriteOutcome.ChangedLocallyStillUnwatched))
                 {
-                    changes.Retry[key] = new RetryItem { Unwatch = false };
+                    changes.Retry[key] = WatchedRetry(unwatch: false, found);
                 }
 
                 return false;
@@ -902,8 +940,12 @@ public class WatchedSync
     /// <param name="played">Whether the item is played.</param>
     /// <param name="playCount">The play count to record.</param>
     /// <param name="lastPlayedDate">The last played timestamp, or null to leave it.</param>
-    /// <returns>What happened, and the item's LastPlayedDate as Jellyfin stored it, read back after saving.</returns>
-    internal (WriteOutcome Outcome, DateTime? LastPlayedDate) SetWatched(User user, SnapshotItem record, LocalWatchState expected, bool played, int playCount, DateTime? lastPlayedDate)
+    /// <returns>
+    /// What happened, the item's LastPlayedDate as Jellyfin stored it (read
+    /// back after saving), and the state Jellyfin had before the write: what a
+    /// retry of a write not done applies against.
+    /// </returns>
+    internal (WriteOutcome Outcome, DateTime? LastPlayedDate, LocalWatchState Found) SetWatched(User user, SnapshotItem record, LocalWatchState expected, bool played, int playCount, DateTime? lastPlayedDate)
     {
         var itemId = record.ItemId;
         // Gone since the snapshot (deleted, or replaced by an upgrade under a
@@ -914,13 +956,14 @@ public class WatchedSync
         if (item is null)
         {
             _logger.LogDebug("MDBList Sync: watched pull skipped {Item} - no longer in the library", Describe(record));
-            return (WriteOutcome.Missing, lastPlayedDate);
+            return (WriteOutcome.Missing, lastPlayedDate, expected);
         }
 
         // GetUserData can hand back Jellyfin's cached instance: what's changed
         // on it is put back if the save fails, or the cache would show it
         var userData = _userDataManager.GetUserData(user, item) ?? new UserItemData { Key = item.GetUserDataKeys().First() };
         var (oldPlayed, oldPlayCount, oldLastPlayed) = (userData.Played, userData.PlayCount, userData.LastPlayedDate);
+        var found = new LocalWatchState(oldPlayed, oldPlayCount, oldLastPlayed);
 
         // The decision was made against the snapshot (or this pull's own
         // earlier write); a change in Jellyfin since then is newer, so it wins
@@ -930,11 +973,11 @@ public class WatchedSync
         // retrieved item, so Jellyfin 12's stale cached UserData can't hide a
         // change. Narrows the window to this read and the save below; doesn't
         // close it.
-        if (HasChangedSince(expected, new LocalWatchState(oldPlayed, oldPlayCount, oldLastPlayed)))
+        if (HasChangedSince(expected, found))
         {
             _logger.LogDebug("MDBList Sync: watched pull skipped {Item} - changed in Jellyfin since the library snapshot", Describe(record));
             var stillUnwatched = played && !expected.Played && !oldPlayed;
-            return (stillUnwatched ? WriteOutcome.ChangedLocallyStillUnwatched : WriteOutcome.ChangedLocally, lastPlayedDate);
+            return (stillUnwatched ? WriteOutcome.ChangedLocallyStillUnwatched : WriteOutcome.ChangedLocally, lastPlayedDate, found);
         }
 
         userData.Played = played;
@@ -951,10 +994,10 @@ public class WatchedSync
         if (!UserDataWriter.TrySave(_userDataManager, _logger, user, item, userData))
         {
             (userData.Played, userData.PlayCount, userData.LastPlayedDate) = (oldPlayed, oldPlayCount, oldLastPlayed);
-            return (WriteOutcome.Failed, lastPlayedDate);
+            return (WriteOutcome.Failed, lastPlayedDate, found);
         }
 
-        return (WriteOutcome.Saved, _userDataManager.GetUserData(user, item)?.LastPlayedDate ?? userData.LastPlayedDate);
+        return (WriteOutcome.Saved, _userDataManager.GetUserData(user, item)?.LastPlayedDate ?? userData.LastPlayedDate, found);
     }
 
     private async Task PersistPulledStateAsync(Guid userId, PulledStateChanges changes, CancellationToken cancellationToken)

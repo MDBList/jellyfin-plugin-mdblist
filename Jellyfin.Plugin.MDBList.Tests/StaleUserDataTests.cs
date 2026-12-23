@@ -137,7 +137,7 @@ public class StaleUserDataTests
             IsFavorite = true,
         });
 
-        var (outcome, savedDate) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(false, 0, null), played: true, playCount: 1, lastPlayedDate: CompletedTime);
+        var (outcome, savedDate, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(false, 0, null), played: true, playCount: 1, lastPlayedDate: CompletedTime);
 
         Assert.Equal(WriteOutcome.Saved, outcome);
         Assert.Equal(CompletedTime, savedDate);
@@ -172,7 +172,7 @@ public class StaleUserDataTests
         };
         env.SetInstanceUserData(freshDbItem, existingData);
 
-        var (outcome, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(false, 0, MidPlaybackTime), played: true, playCount: 1, lastPlayedDate: CompletedTime);
+        var (outcome, _, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(false, 0, MidPlaybackTime), played: true, playCount: 1, lastPlayedDate: CompletedTime);
 
         Assert.Equal(WriteOutcome.Failed, outcome);
         Assert.False(existingData.Played);
@@ -316,7 +316,7 @@ public class StaleUserDataTests
         var user = CreateUser();
         var env = new FakeJellyfinEnv(user, itemId, null, null);
 
-        var (outcome, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(false, 0, null), played: true, playCount: 1, lastPlayedDate: CompletedTime);
+        var (outcome, _, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(false, 0, null), played: true, playCount: 1, lastPlayedDate: CompletedTime);
 
         Assert.Equal(WriteOutcome.Missing, outcome);
         Assert.Null(env.LastSavedItem);
@@ -339,7 +339,7 @@ public class StaleUserDataTests
             LastPlayedDate = CompletedTime,
         });
 
-        var (outcome, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(true, 1, MidPlaybackTime), played: false, playCount: 0, lastPlayedDate: null);
+        var (outcome, _, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(true, 1, MidPlaybackTime), played: false, playCount: 0, lastPlayedDate: null);
 
         Assert.Equal(WriteOutcome.ChangedLocally, outcome);
         Assert.Null(env.LastSavedItem);
@@ -363,7 +363,7 @@ public class StaleUserDataTests
             LastPlayedDate = CompletedTime,
         });
 
-        var (outcome, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(false, 0, null), played: true, playCount: 1, lastPlayedDate: CompletedTime);
+        var (outcome, _, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(false, 0, null), played: true, playCount: 1, lastPlayedDate: CompletedTime);
 
         Assert.Equal(WriteOutcome.ChangedLocallyStillUnwatched, outcome);
         Assert.Null(env.LastSavedItem);
@@ -386,7 +386,7 @@ public class StaleUserDataTests
             LastPlayedDate = MidPlaybackTime,
         });
 
-        var (outcome, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(true, 1, MidPlaybackTime), played: true, playCount: 1, lastPlayedDate: CompletedTime);
+        var (outcome, _, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(true, 1, MidPlaybackTime), played: true, playCount: 1, lastPlayedDate: CompletedTime);
 
         Assert.Equal(WriteOutcome.ChangedLocally, outcome);
         Assert.Null(env.LastSavedItem);
@@ -417,7 +417,7 @@ public class StaleUserDataTests
             LastPlayedDate = MidPlaybackTime,
         });
 
-        var (outcome, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(true, 1, MidPlaybackTime), played: true, playCount: 1, lastPlayedDate: CompletedTime);
+        var (outcome, _, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(true, 1, MidPlaybackTime), played: true, playCount: 1, lastPlayedDate: CompletedTime);
 
         Assert.Equal(WriteOutcome.ChangedLocally, outcome);
         Assert.Null(env.LastSavedItem);

@@ -28,9 +28,16 @@ public sealed class PullRetryTests : IDisposable
         }
     }
 
-    internal static SnapshotItem Movie(int tmdb, bool played = false, double? rating = null)
+    internal static SnapshotItem Movie(int tmdb, bool played = false, double? rating = null, int? playCount = null, DateTime? lastPlayed = null)
     {
-        return new SnapshotItem { Type = "movie", ItemId = Guid.NewGuid(), Title = "Movie " + tmdb, Ids = new MediaIds { Tmdb = tmdb }, Played = played, PlayCount = played ? 1 : 0, Rating = rating };
+        return new SnapshotItem { Type = "movie", ItemId = Guid.NewGuid(), Title = "Movie " + tmdb, Ids = new MediaIds { Tmdb = tmdb }, Played = played, PlayCount = playCount ?? (played ? 1 : 0), LastPlayedDate = lastPlayed, Rating = rating };
+    }
+
+    private static readonly DateTime Played1 = new(2026, 1, 1, 20, 0, 0, DateTimeKind.Utc);
+
+    private static RetryItem Stored(bool unwatch, bool played, int playCount, DateTime? lastPlayed)
+    {
+        return new RetryItem { Unwatch = unwatch, LocalPlayed = played, LocalPlayCount = playCount, LocalLastPlayed = lastPlayed };
     }
 
     internal static LibrarySnapshot Snapshot(params SnapshotItem[] records)
@@ -75,7 +82,7 @@ public sealed class PullRetryTests : IDisposable
     public void PlanRetry_RefusedUnwatch_IsAppliedWhenTheListNoLongerHasIt()
     {
         var record = Movie(77, played: true);
-        var retry = new Dictionary<string, RetryItem> { ["movie:tmdb:77"] = new() { Unwatch = true } };
+        var retry = new Dictionary<string, RetryItem> { ["movie:tmdb:77"] = Stored(unwatch: true, played: true, playCount: 1, null) };
 
         var only = Assert.Single(WatchedSync.PlanRetry(Snapshot(record), Listed(), retry));
 
@@ -92,6 +99,58 @@ public sealed class PullRetryTests : IDisposable
     }
 
     [Fact]
+    public void PlanRetry_RefusedUnwatch_SkipsAnItemRewatchedInJellyfinSince()
+    {
+        // Refused while watched once; rewatched since, and MDBList's list
+        // doesn't show the rewatch: the retry's server-dated unwatch would clear it
+        var rewatched = Movie(77, played: true, playCount: 2, lastPlayed: Played1.AddDays(1));
+        var retry = new Dictionary<string, RetryItem> { ["movie:tmdb:77"] = Stored(unwatch: true, played: true, playCount: 1, Played1) };
+
+        Assert.Empty(WatchedSync.PlanRetry(Snapshot(rewatched), Listed(), retry));
+    }
+
+    [Fact]
+    public void PlanRetry_RefusedUnwatch_AppliesWhenJellyfinStillHasTheStoredState()
+    {
+        var record = Movie(77, played: true, playCount: 1, lastPlayed: Played1);
+        var retry = new Dictionary<string, RetryItem> { ["movie:tmdb:77"] = Stored(unwatch: true, played: true, playCount: 1, Played1) };
+
+        var only = Assert.Single(WatchedSync.PlanRetry(Snapshot(record), Listed(), retry));
+
+        Assert.False(only.Watch);
+    }
+
+    [Fact]
+    public void PlanRetry_RefusedWatch_SkipsAnItemUnwatchedInJellyfinSince()
+    {
+        // Refused while watched at an older date; unwatched in Jellyfin since --
+        // an unwatch carries no date, so the remote watch would undo it
+        var unwatched = Movie(77, lastPlayed: Played1);
+        var retry = new Dictionary<string, RetryItem> { ["movie:tmdb:77"] = Stored(unwatch: false, played: true, playCount: 1, Played1) };
+
+        Assert.Empty(WatchedSync.PlanRetry(Snapshot(unwatched), Listed((77, null)), retry));
+    }
+
+    [Fact]
+    public void PlanRetry_RefusedWatch_AppliesWhenJellyfinStillHasTheStoredState()
+    {
+        var record = Movie(77);
+        var retry = new Dictionary<string, RetryItem> { ["movie:tmdb:77"] = Stored(unwatch: false, played: false, playCount: 0, null) };
+
+        var only = Assert.Single(WatchedSync.PlanRetry(Snapshot(record), Listed((77, null)), retry));
+
+        Assert.True(only.Watch);
+    }
+
+    [Theory]
+    [InlineData(true, false)] // a stored unwatch with no state can't be checked: dropped
+    [InlineData(false, true)] // a stored watch is retried as before: a newer local play still wins on date
+    public void RetryStillApplies_EntryStoredWithoutState(bool unwatch, bool applies)
+    {
+        Assert.Equal(applies, WatchedSync.RetryStillApplies(Movie(77, played: true), new RetryItem { Unwatch = unwatch }));
+    }
+
+    [Fact]
     public async Task RetryItems_RoundTripAndRemoveOnlyTheHandledKeys()
     {
         var userId = Guid.NewGuid();
@@ -99,7 +158,7 @@ public sealed class PullRetryTests : IDisposable
         await store.AddRetryItemsAsync(userId, SyncCategory.Watched, new Dictionary<string, RetryItem>
         {
             ["movie:tmdb:77"] = new() { Unwatch = true },
-            ["movie:tmdb:88"] = new() { Unwatch = false },
+            ["movie:tmdb:88"] = Stored(unwatch: false, played: true, playCount: 2, Played1),
         }, CancellationToken.None);
 
         await store.RemoveRetryItemsAsync(userId, SyncCategory.Watched, ["movie:tmdb:77"], CancellationToken.None);
@@ -108,5 +167,8 @@ public sealed class PullRetryTests : IDisposable
         var items = await reread.GetRetryItemsAsync(userId, SyncCategory.Watched, CancellationToken.None);
         Assert.Equal(["movie:tmdb:88"], items.Keys.ToList());
         Assert.False(items["movie:tmdb:88"].Unwatch);
+        Assert.True(items["movie:tmdb:88"].LocalPlayed);
+        Assert.Equal(2, items["movie:tmdb:88"].LocalPlayCount);
+        Assert.Equal(Played1, items["movie:tmdb:88"].LocalLastPlayed);
     }
 }
