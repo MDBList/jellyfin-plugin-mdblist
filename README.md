@@ -27,12 +27,17 @@ an equivalent Kodi addon.
 - Per-category toggles, and a "sync after library scan" option
 - An item Jellyfin can't save watched status or a rating for is skipped
   with a warning in the log (naming the item and its user data keys), and
-  the rest of the sync carries on. The next full sync (the daily one, or
-  "Sync now") tries it once more; if Jellyfin refuses it again, it stays
-  out of sync until it's changed again after its metadata is fixed
-- A change you make in Jellyfin while a sync is running isn't overwritten
-  by what that sync pulls from MDBList: it's sent to MDBList on the next
-  sync
+  the rest of the sync carries on. The next sync tries that item once
+  more, on its own (for watched status, the daily one or "Sync now"); if
+  Jellyfin refuses it again, it stays out of sync until it's changed again
+  after its metadata is fixed
+- A change you make in Jellyfin isn't overwritten by what a sync pulls
+  from MDBList before it's sent, including one made while a sync is
+  running: it's sent to MDBList on the next sync
+- A full sync (for example after the server was off for over a month)
+  unwatches in Jellyfin only titles MDBList's watched list doesn't have. It
+  leaves alone titles MDBList couldn't identify when they were sent
+  (recorded from 1.0.0.23 on), and a second library entry of a listed title
 
 ## Installing
 
