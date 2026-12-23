@@ -52,4 +52,14 @@ public class RatingsRetryTests
     {
         Assert.Equal(unsent, RatingsSync.IsUnsentLocalChange(local, synced));
     }
+
+    [Theory]
+    [InlineData(0, null, false)]
+    [InlineData(6, 6.0, false)]
+    [InlineData(0, 6.0, true)] // rated during the sync
+    [InlineData(6, null, true)] // un-rated during the sync
+    public void RatingChangedSince_ComparesWithTheRatingThePullDecidedOn(int expected, double? current, bool changed)
+    {
+        Assert.Equal(changed, RatingsSync.RatingChangedSince(expected, current));
+    }
 }

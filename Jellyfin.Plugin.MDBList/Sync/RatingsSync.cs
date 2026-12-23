@@ -474,7 +474,7 @@ public class RatingsSync
             // snapshot: not recorded as synced, so nothing is pushed back. A
             // refused save is retried alone by the next pull (an incremental
             // one has moved past it).
-            var outcome = SetRating(user, match.ItemId, rating);
+            var outcome = SetRating(user, match.ItemId, rating, expected: localRating);
             if (outcome != WriteOutcome.Saved)
             {
                 if (outcome == WriteOutcome.Failed && key is not null)
@@ -522,7 +522,27 @@ public class RatingsSync
         changes.Removed.Clear();
     }
 
-    internal WriteOutcome SetRating(User user, Guid itemId, int rating)
+    /// <summary>
+    /// Whether an item's rating in Jellyfin differs from the one a pull
+    /// decided on -- rated in Jellyfin after the snapshot, during the sync.
+    /// </summary>
+    /// <param name="expected">The rating the decision was based on (1-10, 0 for none).</param>
+    /// <param name="current">The item's rating in Jellyfin now.</param>
+    /// <returns>True if it changed since.</returns>
+    internal static bool RatingChangedSince(int expected, double? current)
+    {
+        return ToApiRating(current) != expected;
+    }
+
+    /// <summary>
+    /// Writes a pulled rating to the item, read fresh from the library.
+    /// </summary>
+    /// <param name="user">The Jellyfin user.</param>
+    /// <param name="itemId">The item.</param>
+    /// <param name="rating">The rating to write (1-10, 0 for none).</param>
+    /// <param name="expected">The rating the decision to write was based on: written only if Jellyfin still has it. Null to write regardless.</param>
+    /// <returns>What happened.</returns>
+    internal WriteOutcome SetRating(User user, Guid itemId, int rating, int? expected = null)
     {
         // Gone since the snapshot: nothing was written, so not saved -- see
         // WatchedSync.SetWatched
@@ -534,6 +554,15 @@ public class RatingsSync
         }
 
         var userData = _userDataManager.GetUserData(user, item) ?? new UserItemData { Key = item.GetUserDataKeys().First() };
+
+        // Rated in Jellyfin after the snapshot, during this sync: newer, so
+        // it wins, and the next push sends it. Narrows the window to this
+        // read and the save below; doesn't close it.
+        if (expected.HasValue && RatingChangedSince(expected.Value, userData.Rating))
+        {
+            _logger.LogDebug("MDBList Sync: ratings pull skipped item {ItemId} - rated in Jellyfin during this sync, sent on the next one", itemId);
+            return WriteOutcome.ChangedLocally;
+        }
 
         // 0 means "unrated" -- must map to null, not 0, which is itself a
         // legal (if unusual) low rating and would read back as one.

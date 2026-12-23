@@ -95,6 +95,23 @@ public class StaleUserDataTests
     }
 
     [Fact]
+    public void SetRating_KeepsARatingChangedInJellyfinDuringTheSync()
+    {
+        var itemId = Guid.NewGuid();
+        var user = CreateUser();
+        var freshDbItem = CreateMovie(itemId, "Sample Movie");
+
+        // Unrated in the snapshot, rated 6 in Jellyfin while the pull ran
+        var env = new FakeJellyfinEnv(user, itemId, freshDbItem, freshDbItem);
+        env.SetInstanceUserData(freshDbItem, new UserItemData { Key = itemId.ToString("N"), Rating = 6 });
+
+        var saved = CreateRatingsSync(env).SetRating(user, itemId, 8, expected: 0);
+
+        Assert.Equal(WriteOutcome.ChangedLocally, saved);
+        Assert.Null(env.LastSavedUserData);
+    }
+
+    [Fact]
     public void SetWatched_UsesFreshItemAndPreservesExistingRatingAndFavorite()
     {
         var itemId = Guid.NewGuid();
