@@ -258,10 +258,10 @@ public class MDBListApiClient
     /// Whether a 429 is waited out and retried; false throws it straight
     /// away, for pushes whose payload is stale by the time a retry lands.
     /// </param>
-    /// <returns>A task representing the asynchronous operation.</returns>
-    public async Task PushSyncItemsAsync(string accessToken, string endpoint, object payload, CancellationToken cancellationToken, bool retryRateLimit = true)
+    /// <returns>The response body, which lists what MDBList couldn't identify under not_found.</returns>
+    public async Task<string> PushSyncItemsAsync(string accessToken, string endpoint, object payload, CancellationToken cancellationToken, bool retryRateLimit = true)
     {
-        await RequestRawAsync(accessToken, HttpMethod.Post, endpoint, null, payload, cancellationToken, retryRateLimit).ConfigureAwait(false);
+        return await RequestRawAsync(accessToken, HttpMethod.Post, endpoint, null, payload, cancellationToken, retryRateLimit).ConfigureAwait(false);
     }
 
     private async Task<T?> RequestAsync<T>(

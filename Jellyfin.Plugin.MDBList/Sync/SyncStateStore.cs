@@ -222,6 +222,55 @@ public sealed class SyncStateStore : IDisposable
     }
 
     /// <summary>
+    /// Gets the items MDBList answered not_found for when they were pushed.
+    /// </summary>
+    /// <param name="userId">The Jellyfin user.</param>
+    /// <param name="category">The sync category.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A copy of their canonical ids.</returns>
+    public async Task<HashSet<string>> GetUnmatchedAsync(Guid userId, SyncCategory category, CancellationToken cancellationToken)
+    {
+        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var file = await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
+            return TryGetUserState(file, userId, out var userState)
+                ? new HashSet<string>(GetCategoryState(userState, category).Unmatched, StringComparer.Ordinal)
+                : new HashSet<string>(StringComparer.Ordinal);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Records which pushed items MDBList answered not_found for, and which it found.
+    /// </summary>
+    /// <param name="userId">The Jellyfin user.</param>
+    /// <param name="category">The sync category.</param>
+    /// <param name="added">Canonical ids MDBList couldn't identify.</param>
+    /// <param name="removed">Canonical ids MDBList identified.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task representing the asynchronous operation.</returns>
+    public async Task UpdateUnmatchedAsync(Guid userId, SyncCategory category, IReadOnlyCollection<string> added, IReadOnlyCollection<string> removed, CancellationToken cancellationToken)
+    {
+        if (added.Count == 0 && removed.Count == 0)
+        {
+            return;
+        }
+
+        await MutateAsync(
+            file =>
+            {
+                var state = GetCategoryState(GetOrCreateUserState(file, userId), category);
+                state.Unmatched.ExceptWith(removed);
+                state.Unmatched.UnionWith(added);
+            },
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Gets the last-pushed identity + value for every known item in a category.
     /// </summary>
     /// <param name="userId">The Jellyfin user.</param>

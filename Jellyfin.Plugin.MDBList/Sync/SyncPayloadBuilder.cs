@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.MDBList.Api;
+using Jellyfin.Plugin.MDBList.Api.Models;
 using Jellyfin.Plugin.MDBList.Library;
 using Microsoft.Extensions.Logging;
 
@@ -79,6 +80,7 @@ public class SyncPayloadBuilder
     /// <param name="getValue">Extracts the value to send for one item.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <param name="addFields">Optional: adds further fields to an item's entry (e.g. collection media info).</param>
+    /// <param name="trackUnmatched">Whether to record which items MDBList answers not_found for (see <see cref="SyncStateStore.UpdateUnmatchedAsync"/>).</param>
     /// <returns>A task representing the asynchronous operation.</returns>
     public async Task PushItemsAsync(
         Guid userId,
@@ -89,7 +91,8 @@ public class SyncPayloadBuilder
         IReadOnlyCollection<KnownSyncItem> items,
         Func<KnownSyncItem, JsonNode?> getValue,
         CancellationToken cancellationToken,
-        Action<KnownSyncItem, JsonObject>? addFields = null)
+        Action<KnownSyncItem, JsonObject>? addFields = null,
+        bool trackUnmatched = false)
     {
         var movieEntries = items.Where(item => item.Type == "movie").ToList();
         foreach (var batch in Chunk(movieEntries))
@@ -103,19 +106,105 @@ public class SyncPayloadBuilder
                 movies.Add(entry);
             }
 
-            await _apiClient.PushSyncItemsAsync(accessToken, endpoint, new JsonObject { ["movies"] = movies }, cancellationToken)
+            var body = await _apiClient.PushSyncItemsAsync(accessToken, endpoint, new JsonObject { ["movies"] = movies }, cancellationToken)
                 .ConfigureAwait(false);
-            await PersistPushedChunkAsync(userId, category, batch, cancellationToken).ConfigureAwait(false);
+            await PersistPushedChunkAsync(userId, category, batch, trackUnmatched ? body : null, cancellationToken).ConfigureAwait(false);
         }
 
         var episodeEntries = items.Where(item => item.Type == "episode").ToList();
         foreach (var batch in Chunk(episodeEntries))
         {
             var shows = BuildShowsPayload(batch, fieldName, getValue, addFields);
-            await _apiClient.PushSyncItemsAsync(accessToken, endpoint, new JsonObject { ["shows"] = shows }, cancellationToken)
+            var body = await _apiClient.PushSyncItemsAsync(accessToken, endpoint, new JsonObject { ["shows"] = shows }, cancellationToken)
                 .ConfigureAwait(false);
-            await PersistPushedChunkAsync(userId, category, batch, cancellationToken).ConfigureAwait(false);
+            await PersistPushedChunkAsync(userId, category, batch, trackUnmatched ? body : null, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// The canonical ids of a pushed chunk's items that MDBList's reply lists
+    /// under not_found: movies by any shared id, episodes by show id with
+    /// season and number, or their whole show or season.
+    /// </summary>
+    /// <param name="body">The push response body.</param>
+    /// <param name="chunk">The items pushed.</param>
+    /// <returns>The canonical ids MDBList couldn't identify.</returns>
+    internal static HashSet<string> NotFoundKeys(string? body, IReadOnlyCollection<KnownSyncItem> chunk)
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        JsonObject? notFound;
+        try
+        {
+            notFound = string.IsNullOrEmpty(body) ? null : (JsonNode.Parse(body) as JsonObject)?["not_found"] as JsonObject;
+        }
+        catch (JsonException)
+        {
+            return keys;
+        }
+
+        if (notFound is null)
+        {
+            return keys;
+        }
+
+        static IEnumerable<JsonObject> Entries(JsonObject notFound, string name) =>
+            (notFound[name] as JsonArray)?.OfType<JsonObject>() ?? [];
+
+        foreach (var item in chunk)
+        {
+            bool hit;
+            if (item.Type == "movie")
+            {
+                hit = Entries(notFound, "movies").Any(entry => IdsOverlap(item.Ids, entry["ids"]));
+            }
+            else
+            {
+                hit = Entries(notFound, "shows").Any(entry => IdsOverlap(item.Ids, entry["ids"]))
+                    || Entries(notFound, "seasons").Any(entry =>
+                        IdsOverlap(item.Ids, entry["show"]?["ids"]) && NumberOf(entry["number"]) == item.Season)
+                    || Entries(notFound, "episodes").Any(entry =>
+                        IdsOverlap(item.Ids, entry["show"]?["ids"]) && NumberOf(entry["season"]) == item.Season && NumberOf(entry["number"]) == item.Episode);
+            }
+
+            var key = hit ? CanonicalKeyOf(item) : null;
+            if (key is not null)
+            {
+                keys.Add(key);
+            }
+        }
+
+        return keys;
+    }
+
+    private static bool IdsOverlap(MediaIds ids, JsonNode? other)
+    {
+        if (other is not JsonObject remote)
+        {
+            return false;
+        }
+
+        (string Name, string? Value)[] local =
+        [
+            ("imdb", ids.Imdb),
+            ("tmdb", ids.Tmdb?.ToString(CultureInfo.InvariantCulture)),
+            ("tvdb", ids.Tvdb?.ToString(CultureInfo.InvariantCulture)),
+            ("trakt", ids.Trakt?.ToString(CultureInfo.InvariantCulture)),
+            ("mdblist", ids.Mdblist),
+            ("kitsu", ids.Kitsu?.ToString(CultureInfo.InvariantCulture)),
+        ];
+        return local.Any(id => id.Value is not null && ValueOf(remote[id.Name]) == id.Value);
+    }
+
+    private static string? ValueOf(JsonNode? node)
+    {
+        return node is JsonValue value
+            ? value.GetValueKind() == JsonValueKind.String ? value.GetValue<string>() : value.ToJsonString()
+            : null;
+    }
+
+    private static int? NumberOf(JsonNode? node)
+    {
+        return int.TryParse(ValueOf(node), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) ? number : null;
     }
 
     /// <summary>
@@ -237,7 +326,7 @@ public class SyncPayloadBuilder
         return bySeason.Values.Where(keys => keys.Count >= PhantomRunMin).SelectMany(keys => keys).ToList();
     }
 
-    private async Task PersistPushedChunkAsync(Guid userId, SyncCategory category, IReadOnlyCollection<KnownSyncItem> chunk, CancellationToken cancellationToken)
+    private async Task PersistPushedChunkAsync(Guid userId, SyncCategory category, IReadOnlyCollection<KnownSyncItem> chunk, string? trackedBody, CancellationToken cancellationToken)
     {
         var upserts = new Dictionary<string, KnownSyncItem>(StringComparer.Ordinal);
         foreach (var item in chunk)
@@ -252,6 +341,14 @@ public class SyncPayloadBuilder
         if (upserts.Count > 0)
         {
             await _stateStore.MergeKnownItemsAsync(userId, category, upserts, [], cancellationToken).ConfigureAwait(false);
+        }
+
+        if (trackedBody is not null && upserts.Count > 0)
+        {
+            // Recorded as pushed either way, so it isn't re-sent every sync
+            var unmatched = NotFoundKeys(trackedBody, chunk);
+            var found = upserts.Keys.Where(key => !unmatched.Contains(key)).ToList();
+            await _stateStore.UpdateUnmatchedAsync(userId, category, unmatched, found, cancellationToken).ConfigureAwait(false);
         }
     }
 

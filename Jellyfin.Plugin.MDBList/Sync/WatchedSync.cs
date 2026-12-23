@@ -87,7 +87,7 @@ public class WatchedSync
             userId,
             Category,
             current,
-            items => _payloadBuilder.PushItemsAsync(userId, Category, accessToken, Endpoint, FieldName, items, GetWatchedAtValue, cancellationToken),
+            items => _payloadBuilder.PushItemsAsync(userId, Category, accessToken, Endpoint, FieldName, items, GetWatchedAtValue, cancellationToken, trackUnmatched: true),
             items => _payloadBuilder.PushItemsRemoveAsync(userId, Category, accessToken, RemoveEndpoint, items, cancellationToken),
             valueChanged: (known, item) => known.WatchedAt != item.WatchedAt,
             cancellationToken,
@@ -125,7 +125,7 @@ public class WatchedSync
                 return PushOutcome.NoOp;
             }
 
-            await _payloadBuilder.PushItemsAsync(userId, Category, accessToken, Endpoint, FieldName, [item], GetWatchedAtValue, cancellationToken).ConfigureAwait(false);
+            await _payloadBuilder.PushItemsAsync(userId, Category, accessToken, Endpoint, FieldName, [item], GetWatchedAtValue, cancellationToken, trackUnmatched: true).ConfigureAwait(false);
             _logger.LogDebug("MDBList Sync: live push marked {Item} watched", Describe(record));
             return PushOutcome.Added;
         }
@@ -494,9 +494,12 @@ public class WatchedSync
         // one with only an IMDb id) is matched to just one of them above:
         // any of its ids on the list counts it as listed, so the other isn't
         // unwatched.
+        // A title MDBList answered not_found for when it was pushed isn't on
+        // the list because MDBList can't list it, not because it was unwatched.
         var remoteKeys = RemoteIndexKeys(data);
+        var unmatched = await _stateStore.GetUnmatchedAsync(userId, Category, cancellationToken).ConfigureAwait(false);
         var candidateRemovals = locallyWatched
-            .Where(w => !matchedKeys.Contains(w.Key) && !IsListedRemotely(w.Record, remoteKeys))
+            .Where(w => !matchedKeys.Contains(w.Key) && !IsListedRemotely(w.Record, remoteKeys) && !unmatched.Contains(w.Key))
             .ToList();
         var holdRemovals = candidateRemovals.Count > 0
             && ShouldHoldPullRemovals(data.Movies.Count + data.Episodes.Count, candidateRemovals.Count, locallyWatched.Count, trusted);

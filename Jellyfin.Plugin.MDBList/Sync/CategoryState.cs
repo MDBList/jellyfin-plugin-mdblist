@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace Jellyfin.Plugin.MDBList.Sync;
@@ -32,4 +33,11 @@ public class CategoryState
     /// next pull to retry on their own.
     /// </summary>
     public Dictionary<string, RetryItem> RetryItems { get; } = new();
+
+    /// <summary>
+    /// Gets the canonical ids of items MDBList answered not_found for when
+    /// they were pushed: it can't list them, so their absence from its list
+    /// says nothing.
+    /// </summary>
+    public HashSet<string> Unmatched { get; } = new(StringComparer.Ordinal);
 }
