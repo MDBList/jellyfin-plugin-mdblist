@@ -81,7 +81,8 @@ public class WatchedSync
     /// <returns>How many items were pushed as added/removed/skipped.</returns>
     public async Task<PushResult> PushAsync(Guid userId, string accessToken, LibrarySnapshot snapshot, bool allowRemovals, CancellationToken cancellationToken)
     {
-        var current = CurrentWatchedItems(snapshot);
+        var known = await _stateStore.GetKnownItemsAsync(userId, Category, cancellationToken).ConfigureAwait(false);
+        var current = CurrentWatchedItems(snapshot, known);
 
         return await _payloadBuilder.DiffAndReconcileAsync(
             userId,
@@ -116,6 +117,12 @@ public class WatchedSync
 
         var known = await _stateStore.GetKnownItemsAsync(userId, Category, cancellationToken).ConfigureAwait(false);
         known.TryGetValue(key, out var knownItem);
+
+        // Started again and not finished: still the watch MDBList has
+        if (IsRewatchInProgress(record, knownItem))
+        {
+            return PushOutcome.NoOp;
+        }
 
         if (record.Played)
         {
@@ -1087,35 +1094,59 @@ public class WatchedSync
         return item.WatchedAt is null ? null : JsonValue.Create(item.WatchedAt);
     }
 
-    private static Dictionary<string, KnownSyncItem> CurrentWatchedItems(LibrarySnapshot snapshot)
+    /// <summary>
+    /// Whether a title MDBList has as watched was started again since and not
+    /// finished: a play was counted after the synced watch, and the item isn't
+    /// marked played or has a resume position. Jellyfin clears the played flag
+    /// whenever a play starts, and counts and dates the play then, so a rewatch
+    /// stopped partway looks unwatched. It isn't an unwatch -- Jellyfin's own
+    /// "mark unplayed" resets the play count and date, which this doesn't
+    /// match -- and isn't a new watch either. The synced watch stands until
+    /// the play finishes or the item is unwatched.
+    /// </summary>
+    /// <param name="record">The item's current state.</param>
+    /// <param name="known">What was last synced for it, if anything.</param>
+    /// <returns>True if the synced watch should be kept as it is.</returns>
+    internal static bool IsRewatchInProgress(SnapshotItem record, KnownSyncItem? known)
+    {
+        if (known is null || record.PlayCount <= 0 || (record.Played && record.PlaybackPositionTicks <= 0) || record.LastPlayedDate is not { } lastPlayed)
+        {
+            return false;
+        }
+
+        // Known dates are UTC to the second, in this fixed format: compared as text
+        var lastPlayedSecond = lastPlayed.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
+        return known.WatchedAt is null || string.CompareOrdinal(lastPlayedSecond, known.WatchedAt) > 0;
+    }
+
+    /// <summary>
+    /// The items to have as watched on MDBList: each one marked played, and
+    /// each one started again and not finished, at the watch last synced for
+    /// it (see <see cref="IsRewatchInProgress"/>).
+    /// </summary>
+    /// <param name="snapshot">The library snapshot.</param>
+    /// <param name="known">The items last synced, keyed by canonical id.</param>
+    /// <returns>The watched items, keyed by canonical id.</returns>
+    internal static Dictionary<string, KnownSyncItem> CurrentWatchedItems(LibrarySnapshot snapshot, IReadOnlyDictionary<string, KnownSyncItem> known)
     {
         var items = new Dictionary<string, KnownSyncItem>(StringComparer.Ordinal);
 
-        foreach (var movie in snapshot.Movies)
+        foreach (var record in snapshot.Movies.Concat(snapshot.Episodes))
         {
-            if (!movie.Played)
+            var key = CanonicalKey(record);
+            if (key is null)
             {
                 continue;
             }
 
-            var key = ItemKeys.CanonicalMovieKey(movie.Ids);
-            if (key is not null)
+            known.TryGetValue(key, out var knownItem);
+            if (IsRewatchInProgress(record, knownItem))
             {
-                items[key] = BuildKnownItem(movie);
+                items[key] = knownItem!;
             }
-        }
-
-        foreach (var episode in snapshot.Episodes)
-        {
-            if (!episode.Played)
+            else if (record.Played)
             {
-                continue;
-            }
-
-            var key = ItemKeys.CanonicalEpisodeKey(episode.Ids, episode.Season, episode.EpisodeNumber);
-            if (key is not null)
-            {
-                items[key] = BuildKnownItem(episode);
+                items[key] = BuildKnownItem(record);
             }
         }
 

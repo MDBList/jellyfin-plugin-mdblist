@@ -67,6 +67,11 @@ public class SnapshotItem
     public DateTime? LastPlayedDate { get; init; }
 
     /// <summary>
+    /// Gets the resume position: above 0 when the last play stopped partway.
+    /// </summary>
+    public long PlaybackPositionTicks { get; init; }
+
+    /// <summary>
     /// Gets the user's rating (0-10), or null if unrated.
     /// </summary>
     public double? Rating { get; init; }
