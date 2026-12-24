@@ -97,17 +97,40 @@ public sealed class DeletedItemTests : IDisposable
         Assert.Empty(_removed);
     }
 
-    [Fact]
-    public async Task StillWatchedUnderAnotherKey_IsNotRemoved()
+    // Issue #8: a title that gains a TMDb id changes key
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StillCurrentUnderAnotherKey_IsNotRemoved(bool collection)
     {
         var before = new KnownSyncItem { Type = "movie", Ids = new MediaIds { Imdb = "tt1" } };
         var after = new KnownSyncItem { Type = "movie", Ids = new MediaIds { Imdb = "tt1", Tmdb = 1 } };
         await SeedAsync(before);
 
-        await PushAsync(Library((after, true)));
+        await PushAsync(Library((after, true)), collection: collection);
 
         Assert.Empty(_removed);
         Assert.Equal("movie:tmdb:1", Key(Assert.Single(_added)));
+        Assert.DoesNotContain("movie:imdb:tt1", await KnownKeysAsync());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ShowGainsATmdbId_NoEpisodeIsRemovedAndNoOldKeyIsLeft(bool collection)
+    {
+        // More episodes than the removal limit lets through
+        KnownSyncItem[] Episodes(MediaIds show) => Enumerable.Range(1, 40)
+            .Select(n => new KnownSyncItem { Type = "episode", Ids = show, Season = 1, Episode = n }).ToArray();
+        await SeedAsync(Episodes(new MediaIds { Tvdb = 7 }));
+
+        var result = await PushAsync(
+            Library(Episodes(new MediaIds { Tvdb = 7, Tmdb = 8 }).Select(e => (e, true)).ToArray()), collection: collection);
+
+        Assert.Empty(_removed);
+        Assert.Equal(40, _added.Count);
+        Assert.Equal(0, result.SkippedRemove);
+        Assert.Empty(await KnownKeysAsync());
     }
 
     [Fact]
@@ -180,7 +203,8 @@ public sealed class DeletedItemTests : IDisposable
             valueChanged: null,
             CancellationToken.None,
             allowRemovals,
-            findInLibrary: collection ? null : library.Snapshot.Find);
+            findInLibrary: library.Snapshot.Find,
+            keepDeleted: !collection);
     }
 
     // Stand-in for Jellyfin's IApplicationPaths, pointed at the temp directory

@@ -424,11 +424,15 @@ public class SyncPayloadBuilder
     /// nor keep tripping the removal circuit-breaker on every run.
     /// </param>
     /// <param name="findInLibrary">
-    /// Optional: looks up a remembered item in the library. Given (watched,
-    /// ratings), an item that's gone from the library is never removed from
-    /// MDBList: deleting a file doesn't undo having watched or rated it. It's
-    /// dropped from sync state instead, on every trigger, so a new copy added
-    /// later without the watch isn't taken for an unwatch. Not given
+    /// Optional: looks up a remembered item in the library by any of its ids.
+    /// An item still current under another key (e.g. its metadata gained a
+    /// TMDb id) is the same title: its old key is only forgotten, never removed.
+    /// </param>
+    /// <param name="keepDeleted">
+    /// For watched and ratings: an item that's gone from the library is never
+    /// removed from MDBList, as deleting a file doesn't undo having watched or
+    /// rated it. It's dropped from sync state instead, on every trigger, so a
+    /// new copy added later without the watch isn't taken for an unwatch. False
     /// (collection), an item gone from the library is a removal.
     /// </param>
     /// <returns>How many items were pushed as added/removed/skipped.</returns>
@@ -442,7 +446,8 @@ public class SyncPayloadBuilder
         CancellationToken cancellationToken,
         bool allowRemovals = false,
         Func<KnownSyncItem, bool>? isPhantom = null,
-        Func<KnownSyncItem, SnapshotItem?>? findInLibrary = null)
+        Func<KnownSyncItem, SnapshotItem?>? findInLibrary = null,
+        bool keepDeleted = false)
     {
         var known = await _stateStore.GetKnownItemsAsync(userId, category, cancellationToken).ConfigureAwait(false);
 
@@ -469,7 +474,13 @@ public class SyncPayloadBuilder
         }
 
         var threshold = Math.Max(RemovalMinBatch, (int)(known.Count * RemovalMaxFraction));
-        var (toRemove, gone) = SplitMissing(known, currentItems, findInLibrary);
+        var (toRemove, gone, rekeyed) = SplitMissing(known, currentItems, findInLibrary, keepDeleted);
+
+        if (rekeyed.Count > 0)
+        {
+            await _stateStore.MergeKnownItemsAsync(userId, category, new Dictionary<string, KnownSyncItem>(), rekeyed, cancellationToken)
+                .ConfigureAwait(false);
+        }
 
         if (gone.Count > 0)
         {
@@ -561,20 +572,25 @@ public class SyncPayloadBuilder
 
     /// <summary>
     /// Splits the remembered items missing from the current state into those to
-    /// remove from MDBList and those only to forget, because they're gone from
-    /// the library.
+    /// remove from MDBList and those only to forget.
     /// </summary>
     /// <param name="known">The remembered items.</param>
     /// <param name="currentItems">The current state.</param>
-    /// <param name="findInLibrary">See <see cref="DiffAndReconcileAsync"/>; null makes every missing item a removal.</param>
-    /// <returns>The items to remove, and the keys to forget.</returns>
-    internal static (List<KnownSyncItem> ToRemove, List<string> Gone) SplitMissing(
+    /// <param name="findInLibrary">See <see cref="DiffAndReconcileAsync"/>.</param>
+    /// <param name="keepDeleted">Whether MDBList keeps an item that is gone from the library.</param>
+    /// <returns>
+    /// The items to remove, the keys of items gone from the library that
+    /// MDBList keeps, and the old keys of items still current under another.
+    /// </returns>
+    internal static (List<KnownSyncItem> ToRemove, List<string> Gone, List<string> Rekeyed) SplitMissing(
         IReadOnlyDictionary<string, KnownSyncItem> known,
         IReadOnlyDictionary<string, KnownSyncItem> currentItems,
-        Func<KnownSyncItem, SnapshotItem?>? findInLibrary)
+        Func<KnownSyncItem, SnapshotItem?>? findInLibrary,
+        bool keepDeleted)
     {
         var toRemove = new List<KnownSyncItem>();
         var gone = new List<string>();
+        var rekeyed = new List<string>();
         foreach (var (key, item) in known)
         {
             if (currentItems.ContainsKey(key))
@@ -582,7 +598,12 @@ public class SyncPayloadBuilder
                 continue;
             }
 
-            if (findInLibrary is not null && !IsClearedInLibrary(findInLibrary(item), currentItems))
+            var match = findInLibrary?.Invoke(item);
+            if (match is not null && LibraryKeyOf(match) is { } libraryKey && currentItems.ContainsKey(libraryKey))
+            {
+                rekeyed.Add(key);
+            }
+            else if (match is null && keepDeleted)
             {
                 gone.Add(key);
             }
@@ -592,28 +613,14 @@ public class SyncPayloadBuilder
             }
         }
 
-        return (toRemove, gone);
+        return (toRemove, gone, rekeyed);
     }
 
-    /// <summary>
-    /// Whether a remembered item was unwatched/unrated in the library, rather
-    /// than deleted from it. An item found there that is still watched/rated,
-    /// under another key (e.g. its metadata gained an id), wasn't cleared.
-    /// </summary>
-    /// <param name="match">The item in the library, or null if it's gone.</param>
-    /// <param name="currentItems">The current state.</param>
-    /// <returns>True if MDBList's entry should be removed.</returns>
-    private static bool IsClearedInLibrary(SnapshotItem? match, IReadOnlyDictionary<string, KnownSyncItem> currentItems)
+    private static string? LibraryKeyOf(SnapshotItem item)
     {
-        if (match is null)
-        {
-            return false;
-        }
-
-        var key = match.Type == "movie"
-            ? ItemKeys.CanonicalMovieKey(match.Ids)
-            : ItemKeys.CanonicalEpisodeKey(match.Ids, match.Season, match.EpisodeNumber);
-        return key is null || !currentItems.ContainsKey(key);
+        return item.Type == "movie"
+            ? ItemKeys.CanonicalMovieKey(item.Ids)
+            : ItemKeys.CanonicalEpisodeKey(item.Ids, item.Season, item.EpisodeNumber);
     }
 
     /// <summary>

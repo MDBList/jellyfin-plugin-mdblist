@@ -94,7 +94,8 @@ public class WatchedSync
             cancellationToken,
             allowRemovals,
             isPhantom: item => item.Type == "episode" && snapshot.IsImplausibleEpisode(item.Ids, item.Season, item.Episode),
-            findInLibrary: snapshot.Find).ConfigureAwait(false);
+            findInLibrary: snapshot.Find,
+            keepDeleted: true).ConfigureAwait(false);
     }
 
     /// <summary>

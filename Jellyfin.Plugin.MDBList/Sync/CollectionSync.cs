@@ -93,7 +93,8 @@ public class CollectionSync
             Changed,
             cancellationToken,
             allowRemovals,
-            isPhantom: item => item.Type == "episode" && snapshot.IsImplausibleEpisode(item.Ids, item.Season, item.Episode)).ConfigureAwait(false);
+            isPhantom: item => item.Type == "episode" && snapshot.IsImplausibleEpisode(item.Ids, item.Season, item.Episode),
+            findInLibrary: snapshot.Find).ConfigureAwait(false);
     }
 
     /// <summary>
