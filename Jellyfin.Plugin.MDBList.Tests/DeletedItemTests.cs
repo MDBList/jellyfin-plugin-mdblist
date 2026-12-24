@@ -89,6 +89,28 @@ public sealed class DeletedItemTests : IDisposable
         Assert.Equal("movie:tmdb:2", Key(Assert.Single(_removed)));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NewCopySavedUnwatchedOrUnrated_IsNotRemovedLive(bool ratings)
+    {
+        var category = ratings ? SyncCategory.Ratings : SyncCategory.Watched;
+        await _store.MergeKnownItemsAsync(
+            _userId, category, new Dictionary<string, KnownSyncItem> { ["movie:tmdb:1"] = Movie(1).WithMarks("2026-12-01T00:00:00Z", false) }, [], CancellationToken.None);
+        var record = new SnapshotItem { ItemId = Guid.NewGuid(), Type = "movie", Ids = new MediaIds { Tmdb = 1 } };
+        var builder = new SyncPayloadBuilder(new Api.MDBListApiClient(null!), _store, NullLogger<SyncPayloadBuilder>.Instance);
+        Task<PushOutcome> Push(bool userCleared) => ratings
+            ? new RatingsSync(builder, _store, null!, null!, null!, NullLogger<RatingsSync>.Instance).PushSingleAsync(_userId, "t", record, userCleared, CancellationToken.None)
+            : new WatchedSync(builder, _store, null!, null!, null!, NullLogger<WatchedSync>.Instance).PushSingleAsync(_userId, "t", record, userCleared, CancellationToken.None);
+
+        // Cleared by the user: sent, which fails here as there's no server
+        await Assert.ThrowsAnyAsync<Exception>(() => Push(userCleared: true));
+        Assert.Single(await _store.GetKnownItemsAsync(_userId, category, CancellationToken.None));
+
+        Assert.Equal(PushOutcome.NoOp, await Push(userCleared: false));
+        Assert.Empty(await _store.GetKnownItemsAsync(_userId, category, CancellationToken.None));
+    }
+
     [Fact]
     public async Task ManyItemsJustGone_HoldsTheRemovalOfTheRest()
     {
@@ -99,6 +121,7 @@ public sealed class DeletedItemTests : IDisposable
         var result = await PushAsync(library);
         Assert.Empty(_removed);
         Assert.Equal(1, result.SkippedRemove);
+        Assert.False((await KnownAsync())["movie:tmdb:1"].RemovalPending);
 
         // Gone for longer than an outage: deleted, and holds nothing back
         var old = (await KnownAsync()).Where(k => k.Value.MissingSince is not null)

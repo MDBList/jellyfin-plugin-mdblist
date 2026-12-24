@@ -107,9 +107,13 @@ public class WatchedSync
     /// <param name="userId">The Jellyfin user.</param>
     /// <param name="accessToken">A valid MDBList access token.</param>
     /// <param name="record">The single item's current state.</param>
+    /// <param name="userCleared">
+    /// Whether the user marked the item unwatched just now, rather than it being
+    /// saved for another reason (e.g. a play stopped partway).
+    /// </param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>What happened: not mappable, no-op, added, or removed.</returns>
-    public async Task<PushOutcome> PushSingleAsync(Guid userId, string accessToken, SnapshotItem record, CancellationToken cancellationToken)
+    public async Task<PushOutcome> PushSingleAsync(Guid userId, string accessToken, SnapshotItem record, bool userCleared, CancellationToken cancellationToken)
     {
         var key = CanonicalKey(record);
         if (key is null)
@@ -141,6 +145,14 @@ public class WatchedSync
 
         if (knownItem is null)
         {
+            return PushOutcome.NoOp;
+        }
+
+        if (knownItem.MissingSince is not null && !userCleared)
+        {
+            // Deleted, and back as a new copy that starts unwatched: not a
+            // change to send (see SyncPayloadBuilder.SplitMissing)
+            await _stateStore.MergeKnownItemsAsync(userId, Category, new Dictionary<string, KnownSyncItem>(), [key], cancellationToken).ConfigureAwait(false);
             return PushOutcome.NoOp;
         }
 

@@ -486,6 +486,16 @@ public class SyncPayloadBuilder
         var knownCount = known.Count - missing.LongGone;
         var threshold = Math.Max(RemovalMinBatch, (int)(knownCount * RemovalMaxFraction));
 
+        if (missing.RecentlyGone > threshold)
+        {
+            // Part of the library may be offline: an item that only matches
+            // another, unwatched copy wasn't cleared (see below)
+            foreach (var key in missing.Marked.Where(m => m.Value.RemovalPending).Select(m => m.Key).ToList())
+            {
+                missing.Marked.Remove(key);
+            }
+        }
+
         if (missing.Marked.Count > 0 || missing.Forget.Count > 0)
         {
             await _stateStore.MergeKnownItemsAsync(userId, category, missing.Marked, missing.Forget, cancellationToken).ConfigureAwait(false);
