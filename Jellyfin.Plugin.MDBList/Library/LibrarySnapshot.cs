@@ -187,6 +187,18 @@ public class LibrarySnapshot
     }
 
     /// <summary>
+    /// Looks up an item remembered in sync state.
+    /// </summary>
+    /// <param name="item">The remembered item.</param>
+    /// <returns>The matched item, or null if it's no longer in the library.</returns>
+    internal SnapshotItem? Find(Sync.KnownSyncItem item)
+    {
+        return item.Type == "movie"
+            ? FindMovie(item.Ids)
+            : FindEpisode(item.Ids, item.Season, item.Episode, item.EpisodeIds);
+    }
+
+    /// <summary>
     /// Adds one item, indexed by its ids -- for tests, which can't build a
     /// snapshot from a live library.
     /// </summary>

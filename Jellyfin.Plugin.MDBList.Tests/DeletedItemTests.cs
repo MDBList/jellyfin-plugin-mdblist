@@ -1,0 +1,196 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Plugin.MDBList.Api.Models;
+using Jellyfin.Plugin.MDBList.Library;
+using Jellyfin.Plugin.MDBList.Sync;
+using MediaBrowser.Common.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
+
+namespace Jellyfin.Plugin.MDBList.Tests;
+
+/// <summary>
+/// Deleting a file doesn't undo having watched or rated it (Jellyfin issue #9):
+/// watched and ratings forget the item without telling MDBList, and only an
+/// item still in the library and cleared there is removed from MDBList.
+/// </summary>
+public sealed class DeletedItemTests : IDisposable
+{
+    private static readonly MediaIds Show = new() { Tmdb = 1399 };
+
+    private readonly string _directory = Path.Combine(Path.GetTempPath(), "mdblist-deleted-" + Guid.NewGuid().ToString("N"));
+    private readonly Guid _userId = Guid.NewGuid();
+    private readonly SyncStateStore _store;
+    private readonly List<KnownSyncItem> _removed = [];
+    private readonly List<KnownSyncItem> _added = [];
+
+    public DeletedItemTests()
+    {
+        var paths = DispatchProxy.Create<IApplicationPaths, PathsProxy>();
+        ((PathsProxy)(object)paths).Root = _directory;
+        _store = new SyncStateStore(paths);
+    }
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_directory))
+        {
+            Directory.Delete(_directory, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DeletedItems_AreForgottenWithoutARemoval(bool allowRemovals)
+    {
+        await SeedAsync(Movie(1), Movie(2), Episode(1), Episode(2));
+
+        var result = await PushAsync(Library((Movie(1), true), (Episode(1), true)), allowRemovals);
+
+        Assert.Empty(_removed);
+        Assert.Empty(_added);
+        Assert.Equal(0, result.PushedRemove);
+        Assert.Equal(0, result.SkippedRemove);
+        Assert.Equal(["episode:tmdb:1399:1:1", "movie:tmdb:1"], await KnownKeysAsync());
+    }
+
+    [Fact]
+    public async Task UnwatchedItemStillInTheLibrary_IsRemoved()
+    {
+        await SeedAsync(Movie(1), Movie(2), Episode(1), Episode(2));
+
+        // Movie 2 and episode 2 are there, unwatched; movie 1 was deleted
+        await PushAsync(Library((Movie(2), false), (Episode(1), true), (Episode(2), false)));
+
+        Assert.Equal(["episode:tmdb:1399:1:2", "movie:tmdb:2"], _removed.Select(Key).Order());
+    }
+
+    [Fact]
+    public async Task DeletedOneAtATime_NothingIsEverRemoved()
+    {
+        var movies = Enumerable.Range(1, 40).Select(Movie).ToArray();
+        await SeedAsync(movies);
+
+        for (var left = 39; left >= 10; left--)
+        {
+            await PushAsync(Library(movies.Take(left).Select(m => (m, true)).ToArray()));
+        }
+
+        Assert.Empty(_removed);
+        Assert.Equal(10, (await KnownKeysAsync()).Count);
+    }
+
+    [Fact]
+    public async Task DeletedThenAddedBackUnwatched_IsNotRemoved()
+    {
+        await SeedAsync(Movie(1), Movie(2));
+
+        await PushAsync(Library((Movie(1), true)), allowRemovals: false);
+        await PushAsync(Library((Movie(1), true), (Movie(2), false)));
+
+        Assert.Empty(_removed);
+    }
+
+    [Fact]
+    public async Task StillWatchedUnderAnotherKey_IsNotRemoved()
+    {
+        var before = new KnownSyncItem { Type = "movie", Ids = new MediaIds { Imdb = "tt1" } };
+        var after = new KnownSyncItem { Type = "movie", Ids = new MediaIds { Imdb = "tt1", Tmdb = 1 } };
+        await SeedAsync(before);
+
+        await PushAsync(Library((after, true)));
+
+        Assert.Empty(_removed);
+        Assert.Equal("movie:tmdb:1", Key(Assert.Single(_added)));
+    }
+
+    [Fact]
+    public async Task MostOfTheLibraryMissing_KeepsTheStateAndRemovesNothing()
+    {
+        var movies = Enumerable.Range(1, 40).Select(Movie).ToArray();
+        await SeedAsync(movies);
+
+        await PushAsync(Library((movies[0], true)));
+
+        Assert.Empty(_removed);
+        Assert.Equal(40, (await KnownKeysAsync()).Count);
+    }
+
+    [Fact]
+    public async Task Collection_DeletedItemIsStillRemoved()
+    {
+        await SeedAsync(Movie(1), Movie(2));
+
+        await PushAsync(Library((Movie(1), true)), collection: true);
+
+        Assert.Equal("movie:tmdb:2", Key(Assert.Single(_removed)));
+    }
+
+    private static KnownSyncItem Movie(int tmdb) => new() { Type = "movie", Ids = new MediaIds { Tmdb = tmdb } };
+
+    private static KnownSyncItem Episode(int number) => new() { Type = "episode", Ids = Show, Season = 1, Episode = number };
+
+    private static string Key(KnownSyncItem item)
+    {
+        return item.Type == "movie"
+            ? ItemKeys.CanonicalMovieKey(item.Ids)!
+            : ItemKeys.CanonicalEpisodeKey(item.Ids, item.Season, item.Episode)!;
+    }
+
+    // The library, and the items in it that are watched
+    private static (LibrarySnapshot Snapshot, Dictionary<string, KnownSyncItem> Watched) Library(params (KnownSyncItem Item, bool Watched)[] items)
+    {
+        var snapshot = new LibrarySnapshot();
+        foreach (var (item, watched) in items)
+        {
+            snapshot.AddForTests(new SnapshotItem
+            {
+                ItemId = Guid.NewGuid(), Type = item.Type, Ids = item.Ids, Season = item.Season, EpisodeNumber = item.Episode, Played = watched,
+            });
+        }
+
+        return (snapshot, items.Where(i => i.Watched).ToDictionary(i => Key(i.Item), i => i.Item));
+    }
+
+    private Task SeedAsync(params KnownSyncItem[] items)
+    {
+        return _store.MergeKnownItemsAsync(_userId, SyncCategory.Watched, items.ToDictionary(Key), [], CancellationToken.None);
+    }
+
+    private async Task<List<string>> KnownKeysAsync()
+    {
+        var known = await _store.GetKnownItemsAsync(_userId, SyncCategory.Watched, CancellationToken.None);
+        return known.Keys.Order(StringComparer.Ordinal).ToList();
+    }
+
+    private Task<PushResult> PushAsync((LibrarySnapshot Snapshot, Dictionary<string, KnownSyncItem> Watched) library, bool allowRemovals = true, bool collection = false)
+    {
+        return new SyncPayloadBuilder(new Api.MDBListApiClient(null!), _store, NullLogger<SyncPayloadBuilder>.Instance).DiffAndReconcileAsync(
+            _userId,
+            SyncCategory.Watched,
+            library.Watched,
+            items => { _added.AddRange(items); return Task.CompletedTask; },
+            items => { _removed.AddRange(items); return Task.CompletedTask; },
+            valueChanged: null,
+            CancellationToken.None,
+            allowRemovals,
+            findInLibrary: collection ? null : library.Snapshot.Find);
+    }
+
+    // Stand-in for Jellyfin's IApplicationPaths, pointed at the temp directory
+    public class PathsProxy : DispatchProxy
+    {
+        public string Root { get; set; } = string.Empty;
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+        {
+            return targetMethod?.Name == "get_PluginConfigurationsPath" ? Root : null;
+        }
+    }
+}

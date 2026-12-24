@@ -35,6 +35,10 @@ an equivalent Kodi addon.
 - A change you make in Jellyfin isn't overwritten by what a sync pulls
   from MDBList before it's sent, including one made while a sync is
   running: it's sent to MDBList on the next sync
+- Deleting a title from Jellyfin leaves its watched status and rating on
+  MDBList; only the collection follows what's in the library. Marking it
+  unwatched, or clearing its rating, while it's in the library does remove
+  it from MDBList
 - Starting a watched title again and stopping partway leaves it watched on
   MDBList, though Jellyfin shows it unplayed until you finish it: the
   rewatch is sent when you do
