@@ -16,7 +16,7 @@ namespace Jellyfin.Plugin.MDBList.Tests;
 
 /// <summary>
 /// Deleting a file doesn't undo having watched or rated it (Jellyfin issue #9):
-/// watched and ratings forget the item without telling MDBList, and only an
+/// watched and ratings mark the item missing without telling MDBList, and only an
 /// item still in the library and cleared there is removed from MDBList.
 /// </summary>
 public sealed class DeletedItemTests : IDisposable
@@ -28,6 +28,7 @@ public sealed class DeletedItemTests : IDisposable
     private readonly SyncStateStore _store;
     private readonly List<KnownSyncItem> _removed = [];
     private readonly List<KnownSyncItem> _added = [];
+    private bool _failAdd;
 
     public DeletedItemTests()
     {
@@ -47,7 +48,7 @@ public sealed class DeletedItemTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task DeletedItems_AreForgottenWithoutARemoval(bool allowRemovals)
+    public async Task DeletedItems_AreMarkedMissingWithoutARemoval(bool allowRemovals)
     {
         await SeedAsync(Movie(1), Movie(2), Episode(1), Episode(2));
 
@@ -57,7 +58,79 @@ public sealed class DeletedItemTests : IDisposable
         Assert.Empty(_added);
         Assert.Equal(0, result.PushedRemove);
         Assert.Equal(0, result.SkippedRemove);
-        Assert.Equal(["episode:tmdb:1399:1:1", "movie:tmdb:1"], await KnownKeysAsync());
+        var known = await KnownAsync();
+        Assert.Equal(["episode:tmdb:1399:1:2", "movie:tmdb:2"], known.Where(k => k.Value.MissingSince is not null).Select(k => k.Key).Order());
+        Assert.Equal(4, known.Count);
+    }
+
+    [Fact]
+    public async Task OfflineDriveBack_SendsNothingAgain()
+    {
+        await SeedAsync(Movie(1), Movie(2));
+
+        await PushAsync(Library((Movie(1), true)));
+        await PushAsync(Library((Movie(1), true), (Movie(2), true)));
+
+        Assert.Empty(_added);
+        Assert.Empty(_removed);
+        Assert.All((await KnownAsync()).Values, item => Assert.Null(item.MissingSince));
+    }
+
+    [Fact]
+    public async Task UnwatchedThenDeletedBeforeATrustedRun_IsStillRemoved()
+    {
+        await SeedAsync(Movie(1), Movie(2));
+
+        await PushAsync(Library((Movie(1), true), (Movie(2), false)), allowRemovals: false);
+        await PushAsync(Library((Movie(1), true)), allowRemovals: false);
+        Assert.Empty(_removed);
+        await PushAsync(Library((Movie(1), true)));
+
+        Assert.Equal("movie:tmdb:2", Key(Assert.Single(_removed)));
+    }
+
+    [Fact]
+    public async Task ManyItemsJustGone_HoldsTheRemovalOfTheRest()
+    {
+        var movies = Enumerable.Range(1, 40).Select(Movie).ToArray();
+        await SeedAsync(movies);
+        var library = Library(movies.Take(20).Select(m => (m, m != movies[0])).ToArray());
+
+        var result = await PushAsync(library);
+        Assert.Empty(_removed);
+        Assert.Equal(1, result.SkippedRemove);
+
+        // Gone for longer than an outage: deleted, and holds nothing back
+        var old = (await KnownAsync()).Where(k => k.Value.MissingSince is not null)
+            .ToDictionary(k => k.Key, k => k.Value.WithMarks("2020-01-01T00:00:00Z", false));
+        await _store.MergeKnownItemsAsync(_userId, SyncCategory.Watched, old, [], CancellationToken.None);
+        await PushAsync(library);
+        Assert.Equal("movie:tmdb:1", Key(Assert.Single(_removed)));
+    }
+
+    [Fact]
+    public async Task ChangedKey_IsForgottenOnlyOnceTheNewOneIsPushed()
+    {
+        await SeedAsync(new KnownSyncItem { Type = "movie", Ids = new MediaIds { Imdb = "tt1" } });
+        var library = Library((new KnownSyncItem { Type = "movie", Ids = new MediaIds { Imdb = "tt1", Tmdb = 1 } }, true));
+
+        _failAdd = true;
+        await Assert.ThrowsAsync<IOException>(() => PushAsync(library));
+
+        Assert.Equal(["movie:imdb:tt1"], await KnownKeysAsync());
+    }
+
+    // MDBList identifies a title by its IMDb id before its TMDb id
+    [Theory]
+    [InlineData("tt1", false)]
+    [InlineData("tt9", true)]
+    public async Task CorrectedMatch_RemovesTheOldTitleOnlyIfMdblistTookItForAnother(string oldImdb, bool removed)
+    {
+        await SeedAsync(new KnownSyncItem { Type = "movie", Ids = new MediaIds { Tmdb = 9, Imdb = oldImdb, Tvdb = 5 } });
+
+        await PushAsync(Library((new KnownSyncItem { Type = "movie", Ids = new MediaIds { Tmdb = 1, Imdb = "tt1", Tvdb = 5 } }, true)));
+
+        Assert.Equal(removed ? 1 : 0, _removed.Count);
     }
 
     [Fact]
@@ -83,7 +156,6 @@ public sealed class DeletedItemTests : IDisposable
         }
 
         Assert.Empty(_removed);
-        Assert.Equal(10, (await KnownKeysAsync()).Count);
     }
 
     [Fact]
@@ -95,6 +167,7 @@ public sealed class DeletedItemTests : IDisposable
         await PushAsync(Library((Movie(1), true), (Movie(2), false)));
 
         Assert.Empty(_removed);
+        Assert.Equal(["movie:tmdb:1"], await KnownKeysAsync());
     }
 
     // Issue #8: a title that gains a TMDb id changes key
@@ -134,7 +207,7 @@ public sealed class DeletedItemTests : IDisposable
     }
 
     [Fact]
-    public async Task MostOfTheLibraryMissing_KeepsTheStateAndRemovesNothing()
+    public async Task MostOfTheLibraryMissing_RemovesNothing()
     {
         var movies = Enumerable.Range(1, 40).Select(Movie).ToArray();
         await SeedAsync(movies);
@@ -186,10 +259,14 @@ public sealed class DeletedItemTests : IDisposable
         return _store.MergeKnownItemsAsync(_userId, SyncCategory.Watched, items.ToDictionary(Key), [], CancellationToken.None);
     }
 
+    private Task<Dictionary<string, KnownSyncItem>> KnownAsync()
+    {
+        return _store.GetKnownItemsAsync(_userId, SyncCategory.Watched, CancellationToken.None);
+    }
+
     private async Task<List<string>> KnownKeysAsync()
     {
-        var known = await _store.GetKnownItemsAsync(_userId, SyncCategory.Watched, CancellationToken.None);
-        return known.Keys.Order(StringComparer.Ordinal).ToList();
+        return (await KnownAsync()).Keys.Order(StringComparer.Ordinal).ToList();
     }
 
     private Task<PushResult> PushAsync((LibrarySnapshot Snapshot, Dictionary<string, KnownSyncItem> Watched) library, bool allowRemovals = true, bool collection = false)
@@ -198,7 +275,16 @@ public sealed class DeletedItemTests : IDisposable
             _userId,
             SyncCategory.Watched,
             library.Watched,
-            items => { _added.AddRange(items); return Task.CompletedTask; },
+            items =>
+            {
+                if (_failAdd)
+                {
+                    throw new IOException("push failed");
+                }
+
+                _added.AddRange(items);
+                return Task.CompletedTask;
+            },
             items => { _removed.AddRange(items); return Task.CompletedTask; },
             valueChanged: null,
             CancellationToken.None,

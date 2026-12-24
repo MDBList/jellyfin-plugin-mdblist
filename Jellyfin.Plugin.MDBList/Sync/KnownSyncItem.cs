@@ -62,4 +62,35 @@ public class KnownSyncItem
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<MediaCopy>? Copies { get; set; }
+
+    /// <summary>
+    /// Gets or sets when the item was first found gone from the library (UTC,
+    /// ISO 8601), or null while it's there. Watched and ratings only: MDBList
+    /// keeps such an item, and it isn't sent again if it returns unchanged.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? MissingSince { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the item was seen in the library
+    /// unwatched/unrated, and its removal from MDBList is still to be sent --
+    /// also if its file is deleted first. Watched and ratings only.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RemovalPending { get; set; }
+
+    /// <summary>
+    /// Copies the item with other library marks; stored items are shared, so
+    /// they're never changed in place.
+    /// </summary>
+    /// <param name="missingSince">See <see cref="MissingSince"/>.</param>
+    /// <param name="removalPending">See <see cref="RemovalPending"/>.</param>
+    /// <returns>The copy.</returns>
+    internal KnownSyncItem WithMarks(string? missingSince, bool removalPending)
+    {
+        var copy = (KnownSyncItem)MemberwiseClone();
+        copy.MissingSince = missingSince;
+        copy.RemovalPending = removalPending;
+        return copy;
+    }
 }
