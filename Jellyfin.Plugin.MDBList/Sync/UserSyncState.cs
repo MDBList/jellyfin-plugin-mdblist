@@ -8,6 +8,12 @@ namespace Jellyfin.Plugin.MDBList.Sync;
 public class UserSyncState
 {
     /// <summary>
+    /// Gets or sets which link to an MDBList account this is of, see
+    /// <see cref="Configuration.UserSyncConfig.LinkId"/>.
+    /// </summary>
+    public string LinkId { get; set; } = string.Empty;
+
+    /// <summary>
     /// Gets the watched-status sync state.
     /// </summary>
     public CategoryState Watched { get; } = new();

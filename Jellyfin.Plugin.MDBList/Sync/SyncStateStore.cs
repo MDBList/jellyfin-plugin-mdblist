@@ -283,6 +283,33 @@ public sealed class SyncStateStore : IDisposable
             cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Wipes a user's sync state if it's of another MDBList link than the
+    /// current one: a sync still running when the account was changed saves the
+    /// old one's again.
+    /// </summary>
+    /// <param name="userId">The Jellyfin user.</param>
+    /// <param name="linkId">The current link's id.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task representing the asynchronous operation.</returns>
+    public async Task ResetIfOtherLinkAsync(Guid userId, string linkId, CancellationToken cancellationToken)
+    {
+        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var file = await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
+            if ((TryGetUserState(file, userId, out var state) ? state.LinkId : string.Empty) != linkId)
+            {
+                file.Users[userId.ToString()] = new UserSyncState { LinkId = linkId };
+                await WriteToDiskAsync(file, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
     private static CategoryState GetCategoryState(UserSyncState userState, SyncCategory category)
     {
         return category switch

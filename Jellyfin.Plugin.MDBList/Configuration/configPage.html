@@ -97,9 +97,12 @@
                 })[0];
             }
 
-            function mdblistRenderStatus(page, connected) {
+            function mdblistRenderStatus(page, userConfig) {
+                var connected = !!(userConfig && userConfig.AccessToken);
+                var expired = connected && userConfig.ExpiresAt && userConfig.ExpiresAt * 1000 < Date.now();
                 var statusEl = page.querySelector('#connectionStatus');
-                statusEl.textContent = connected ? 'Connected to MDBList.' : 'Not connected.';
+                statusEl.textContent = expired ? 'The MDBList login has expired. If "Sync now" doesn\'t renew it, disconnect and connect again.'
+                    : connected ? 'Connected to MDBList.' : 'Not connected.';
                 page.querySelector('#btnConnect').classList.toggle('hide', connected);
                 page.querySelector('#btnDisconnect').classList.toggle('hide', !connected);
                 page.querySelector('#btnTest').classList.toggle('hide', !connected);
@@ -136,7 +139,7 @@
                 ApiClient.getPluginConfiguration(MDBListConfig.pluginUniqueId).then(function (config) {
                     var userConfig = mdblistUserConfig(config, userId);
                     var connected = !!(userConfig && userConfig.AccessToken);
-                    mdblistRenderStatus(page, connected);
+                    mdblistRenderStatus(page, userConfig);
                     mdblistRenderSettings(page, userConfig);
                     if (connected) {
                         mdblistRefreshStatus(page, userId);

@@ -124,7 +124,7 @@ public class OAuthService : IDisposable
             var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
             token = JsonSerializer.Deserialize<TokenResponse>(body);
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException)
+        catch (Exception ex) when (ex is JsonException || IsRequestFailure(ex, cancellationToken))
         {
             // A single failed poll attempt isn't fatal -- the browser retries on
             // its own interval, same as oauth.py's poll loop swallowing a
@@ -186,11 +186,10 @@ public class OAuthService : IDisposable
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         if (config.ExpiresAt != 0 && now > config.ExpiresAt - 300)
         {
-            var refreshed = await TryRefreshAsync(jellyfinUserId, config.RefreshToken, cancellationToken).ConfigureAwait(false);
-            if (refreshed)
-            {
-                config = FindUserConfig(jellyfinUserId);
-            }
+            await RefreshAsync(jellyfinUserId, config.RefreshToken, cancellationToken).ConfigureAwait(false);
+
+            // The user may have disconnected, or linked another account, meanwhile
+            config = FindUserConfig(jellyfinUserId);
         }
 
         return config?.AccessToken ?? string.Empty;
@@ -217,7 +216,7 @@ public class OAuthService : IDisposable
                 });
                 using var response = await client.PostAsync(new Uri(RevokeUrl), content, cancellationToken).ConfigureAwait(false);
             }
-            catch (HttpRequestException ex)
+            catch (Exception ex) when (IsRequestFailure(ex, cancellationToken))
             {
                 _logger.LogWarning(ex, "MDBList token revoke failed, clearing local tokens anyway");
             }
@@ -274,11 +273,17 @@ public class OAuthService : IDisposable
         return activities.ServerTime ?? string.Empty;
     }
 
-    private async Task<bool> TryRefreshAsync(Guid jellyfinUserId, string refreshToken, CancellationToken cancellationToken)
+    // A request that timed out ends as a cancelled one
+    private static bool IsRequestFailure(Exception ex, CancellationToken cancellationToken)
+    {
+        return ex is HttpRequestException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested);
+    }
+
+    private async Task RefreshAsync(Guid jellyfinUserId, string refreshToken, CancellationToken cancellationToken)
     {
         if (string.IsNullOrEmpty(refreshToken))
         {
-            return false;
+            return;
         }
 
         var client = _httpClientFactory.CreateClient(NamedClient.Default);
@@ -298,29 +303,43 @@ public class OAuthService : IDisposable
             if (token is not null && !string.IsNullOrEmpty(token.AccessToken))
             {
                 token.RefreshToken ??= refreshToken;
-                await SaveTokensAsync(jellyfinUserId, token, cancellationToken).ConfigureAwait(false);
-                return true;
+                await SaveTokensAsync(jellyfinUserId, token, cancellationToken, renews: refreshToken).ConfigureAwait(false);
+            }
+            else
+            {
+                // Kept, as changes not sent yet are for this account
+                _logger.LogError("MDBList didn't renew the login of user {UserId} ({Error}). If this goes on, disconnect and connect again", jellyfinUserId, token?.Error);
             }
         }
-        catch (Exception ex) when (ex is HttpRequestException or JsonException)
+        catch (Exception ex) when (ex is JsonException || IsRequestFailure(ex, cancellationToken))
         {
             _logger.LogError(ex, "MDBList token refresh failed");
         }
-
-        return false;
     }
 
-    private async Task SaveTokensAsync(Guid jellyfinUserId, TokenResponse token, CancellationToken cancellationToken)
+    // Renewed ones only while the account they're for is still the linked one:
+    // the user can disconnect while they're asked for
+    private async Task SaveTokensAsync(Guid jellyfinUserId, TokenResponse token, CancellationToken cancellationToken, string? renews = null)
     {
         await _configLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var plugin = Plugin.Instance ?? throw new InvalidOperationException("Plugin not initialized");
             var config = plugin.Configuration.Users.FirstOrDefault(u => u.JellyfinUserId == jellyfinUserId);
+            if (renews is not null && config?.RefreshToken != renews)
+            {
+                return;
+            }
+
             if (config is null)
             {
                 config = new UserSyncConfig { JellyfinUserId = jellyfinUserId };
                 plugin.Configuration.Users.Add(config);
+            }
+
+            if (renews is null)
+            {
+                config.LinkId = Guid.NewGuid().ToString("N");
             }
 
             config.AccessToken = token.AccessToken ?? string.Empty;

@@ -200,6 +200,7 @@ public sealed class SyncOrchestrator : IDisposable
             return false;
         }
 
+        await _stateStore.ResetIfOtherLinkAsync(user.Id, config.LinkId, cancellationToken).ConfigureAwait(false);
         try
         {
             // Before the library is read: a change made since is later than this
@@ -363,6 +364,7 @@ public sealed class SyncOrchestrator : IDisposable
             return false;
         }
 
+        await _stateStore.ResetIfOtherLinkAsync(user.Id, config.LinkId, cancellationToken).ConfigureAwait(false);
         LastActivities activities;
         try
         {
