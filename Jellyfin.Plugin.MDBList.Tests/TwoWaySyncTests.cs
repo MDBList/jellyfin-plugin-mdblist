@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -262,6 +263,36 @@ public sealed class TwoWaySyncTests : IDisposable
     }
 
     [Fact]
+    public async Task AfterTheDailyLimit_NothingThatCountsIsSentUntilTheUserAsks()
+    {
+        const string Token = "over-its-limit";
+        var client = new MDBListApiClient(_http);
+        Task Journal(string token) => client.FetchJournalAsync(token, null, 1000, CancellationToken.None);
+        _http.Replies["/sync/journal?"] = """{"journal": []}""";
+        _http.Replies["/sync/last_activities"] = """{"server_time": "2026-12-01T00:00:00Z"}""";
+
+        _http.RetryAfter = 40000;
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            Assert.True((await Assert.ThrowsAsync<MDBListApiException>(() => Journal(Token))).IsRateLimited);
+        }
+
+        Assert.Single(_http.Gets);
+        Assert.True(MDBListApiClient.IsLimited(Token));
+
+        // Another account isn't held back, nor is what doesn't count
+        _http.RetryAfter = null;
+        Assert.False(MDBListApiClient.IsLimited("t"));
+        await Journal("t");
+        await client.FetchLastActivitiesAsync(Token, CancellationToken.None);
+        Assert.Equal(3, _http.Gets.Count);
+
+        MDBListApiClient.ForgetLimits();
+        await Journal(Token);
+        Assert.Equal(4, _http.Gets.Count);
+    }
+
+    [Fact]
     public async Task Collection_OnlyPersistsAcceptedAddsAndRemovals()
     {
         using var store = SyncStateStore.ForFile(Path.Combine(_directory, "sync_state.json"));
@@ -410,6 +441,8 @@ public sealed class TwoWaySyncTests : IDisposable
 
         public List<string> Gets { get; } = [];
 
+        public int? RetryAfter { get; set; }
+
         /// <summary>Gets or sets a part of the address MDBList fails for.</summary>
         public string? Broken { get; set; }
 
@@ -428,6 +461,13 @@ public sealed class TwoWaySyncTests : IDisposable
             {
                 Posts.Add($"{path} {await request.Content!.ReadAsStringAsync(cancellationToken)}");
                 reply = Replies.GetValueOrDefault(path, reply);
+            }
+
+            if (RetryAfter is { } seconds)
+            {
+                var refusal = new HttpResponseMessage(HttpStatusCode.TooManyRequests) { Content = new StringContent("limit") };
+                refusal.Headers.Add("Retry-After", seconds.ToString(CultureInfo.InvariantCulture));
+                return refusal;
             }
 
             if (Broken is not null && path.Contains(Broken, StringComparison.Ordinal))

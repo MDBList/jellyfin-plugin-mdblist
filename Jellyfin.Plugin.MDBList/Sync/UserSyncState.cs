@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace Jellyfin.Plugin.MDBList.Sync;
@@ -33,6 +34,12 @@ public class UserSyncState
     /// checked against -- gates the cheap incremental-pull check.
     /// </summary>
     public Dictionary<string, string> LastActivitiesSeen { get; } = new();
+
+    /// <summary>
+    /// Gets or sets when the last full sync that may also remove titles from
+    /// the collection finished. Null before the first one.
+    /// </summary>
+    public DateTime? FullSyncAt { get; set; }
 
     /// <summary>
     /// Gets or sets a human-readable summary of the most recent sync run

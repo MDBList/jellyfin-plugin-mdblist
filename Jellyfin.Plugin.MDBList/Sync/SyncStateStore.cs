@@ -233,6 +233,41 @@ public sealed class SyncStateStore : IDisposable
     }
 
     /// <summary>
+    /// Gets when the last full sync that may also remove titles from the
+    /// collection finished.
+    /// </summary>
+    /// <param name="userId">The Jellyfin user.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The time (UTC), or null before the first one.</returns>
+    public async Task<DateTime?> GetFullSyncAtAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var file = await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
+            return TryGetUserState(file, userId, out var userState) ? userState.FullSyncAt : null;
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
+    /// <summary>
+    /// Records when such a full sync finished.
+    /// </summary>
+    /// <param name="userId">The Jellyfin user.</param>
+    /// <param name="at">The time (UTC).</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>A task representing the asynchronous operation.</returns>
+    public async Task SetFullSyncAtAsync(Guid userId, DateTime at, CancellationToken cancellationToken)
+    {
+        await MutateAsync(
+            file => GetOrCreateUserState(file, userId).FullSyncAt = at,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Gets the most recent sync run's summary text for the config page.
     /// </summary>
     /// <param name="userId">The Jellyfin user.</param>

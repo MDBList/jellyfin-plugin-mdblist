@@ -126,9 +126,11 @@ public class MDBListController : ControllerBase
     public async Task<ActionResult<SyncStatusResult>> Sync(Guid userId, CancellationToken cancellationToken)
     {
         // allowRemovals: true -- explicit user intent, foreground, user is
-        // watching -- same trust level as the 24h timer.
-        await _orchestrator.RunAsync(userId, allowRemovals: true, cancellationToken).ConfigureAwait(false);
-        return Ok(await BuildStatusAsync(userId, cancellationToken).ConfigureAwait(false));
+        // watching -- same trust level as the daily full sync.
+        var outcome = await _orchestrator.RunAsync(userId, allowRemovals: true, TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
+        var status = await BuildStatusAsync(userId, cancellationToken).ConfigureAwait(false);
+        status.Busy = outcome == SyncRunOutcome.Busy;
+        return Ok(status);
     }
 
     /// <summary>

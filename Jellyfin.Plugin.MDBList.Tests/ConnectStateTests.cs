@@ -22,6 +22,7 @@ namespace Jellyfin.Plugin.MDBList.Tests;
 /// the state file couldn't be accessed when disconnecting. A login is renewed
 /// when it's about to expire, but never brings back a disconnected account.
 /// </summary>
+[Collection("Plugin")]
 public sealed class ConnectStateTests : IDisposable
 {
     private const string Cursor = "2026-11-17T00:00:00Z";

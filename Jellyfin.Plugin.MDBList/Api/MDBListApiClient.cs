@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
@@ -41,6 +42,9 @@ namespace Jellyfin.Plugin.MDBList.Api;
 /// </summary>
 public class MDBListApiClient
 {
+    // Doesn't count toward the daily limit
+    private const string FreeEndpoint = "/sync/last_activities";
+
     private const string BaseUrl = "https://api.mdblist.com";
 
     /// <summary>
@@ -54,6 +58,18 @@ public class MDBListApiClient
     /// daily quota's "retry after midnight UTC" (which can be many hours).
     /// </summary>
     private static readonly TimeSpan MaxAutoRetryDelay = TimeSpan.FromSeconds(310);
+
+    /// <summary>
+    /// After reaching the daily limit nothing is synced until it's reset, with
+    /// one try an hour: a new supporter needn't wait for midnight UTC.
+    /// </summary>
+    private static readonly TimeSpan MaxLimitPause = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// The access tokens whose daily limit was reached, until when, and what
+    /// MDBList said. Static, as there can be more than one client.
+    /// </summary>
+    private static readonly ConcurrentDictionary<string, (DateTime Until, string Message)> Limits = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Fallback wait for a 429 that, unexpectedly, carries no
@@ -98,6 +114,18 @@ public class MDBListApiClient
     }
 
     /// <summary>
+    /// For when the user asks for a sync: it's tried whatever was said before.
+    /// </summary>
+    public static void ForgetLimits() => Limits.Clear();
+
+    /// <summary>
+    /// Whether the daily limit was reached, so that syncing now would fail.
+    /// </summary>
+    /// <param name="accessToken">An MDBList access token.</param>
+    /// <returns>True until the next try.</returns>
+    public static bool IsLimited(string accessToken) => LimitOf(accessToken) is not null;
+
+    /// <summary>
     /// Fetches /sync/last_activities -- the cheap per-bucket watermark check.
     /// </summary>
     /// <param name="accessToken">A valid MDBList access token.</param>
@@ -105,7 +133,7 @@ public class MDBListApiClient
     /// <returns>The parsed activity buckets.</returns>
     public async Task<LastActivities> FetchLastActivitiesAsync(string accessToken, CancellationToken cancellationToken)
     {
-        var data = await RequestAsync<LastActivities>(accessToken, HttpMethod.Get, "/sync/last_activities", null, null, cancellationToken)
+        var data = await RequestAsync<LastActivities>(accessToken, HttpMethod.Get, FreeEndpoint, null, null, cancellationToken)
             .ConfigureAwait(false);
 
         if (data is null || string.IsNullOrEmpty(data.ServerTime))
@@ -293,6 +321,22 @@ public class MDBListApiClient
         return await RequestRawAsync(accessToken, HttpMethod.Post, endpoint, null, payload, cancellationToken, retryRateLimit).ConfigureAwait(false);
     }
 
+    private static (DateTime Until, string Message)? LimitOf(string accessToken)
+    {
+        if (!Limits.TryGetValue(accessToken, out var limit))
+        {
+            return null;
+        }
+
+        if (limit.Until > DateTime.UtcNow)
+        {
+            return limit;
+        }
+
+        Limits.TryRemove(accessToken, out _);
+        return null;
+    }
+
     private async Task<T?> RequestAsync<T>(
         string accessToken,
         HttpMethod method,
@@ -325,6 +369,12 @@ public class MDBListApiClient
         if (string.IsNullOrEmpty(accessToken))
         {
             throw new MDBListApiException("Not authenticated");
+        }
+
+        var counts = endpoint.StartsWith("/sync/", StringComparison.Ordinal) && endpoint != FreeEndpoint;
+        if (counts && LimitOf(accessToken) is { } limit)
+        {
+            throw new MDBListApiException(limit.Message, HttpStatusCode.TooManyRequests, limit.Until - DateTime.UtcNow);
         }
 
         var url = BaseUrl + endpoint;
@@ -395,7 +445,13 @@ public class MDBListApiClient
                         continue;
                     }
 
-                    throw new MDBListApiException($"API Error 429: {truncated}", HttpStatusCode.TooManyRequests, serverRetryAfter);
+                    var message = $"API Error 429: {truncated}";
+                    if (counts && retryAfter > MaxAutoRetryDelay)
+                    {
+                        Limits[accessToken] = (DateTime.UtcNow + (retryAfter < MaxLimitPause ? retryAfter : MaxLimitPause), message);
+                    }
+
+                    throw new MDBListApiException(message, HttpStatusCode.TooManyRequests, serverRetryAfter);
                 }
 
                 throw new MDBListApiException($"API Error {(int)response.StatusCode}: {truncated}", response.StatusCode, retryAfter: null);

@@ -33,7 +33,7 @@ public class MDBListActivityCheckTask : IScheduledTask
     public string Key => "MDBListActivityCheck";
 
     /// <inheritdoc />
-    public string Description => "Checks MDBList for new activity and pulls watched-status changes if anything changed.";
+    public string Description => "Checks MDBList for new activity and pulls watched-status changes if anything changed. Once a day it does a full sync.";
 
     /// <inheritdoc />
     public string Category => "MDBList";

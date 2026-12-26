@@ -17,4 +17,10 @@ public class SyncStatusResult
     /// null if none has completed yet.
     /// </summary>
     public string? LastRunSummary { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether the sync asked for wasn't done
+    /// because another one is running.
+    /// </summary>
+    public bool Busy { get; set; }
 }

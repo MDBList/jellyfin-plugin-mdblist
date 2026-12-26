@@ -24,7 +24,11 @@ an equivalent Kodi addon.
   the position to resume from, and a play already recorded in the last 24
   hours isn't recorded again
 - Incremental, cursor-based sync with automatic full-reconciliation fallback
-- A 24h scheduled full sync plus a 15-minute activity-gated cheap poll
+- A cheap check for changes on MDBList every 15 minutes, which does a full sync
+  instead once 24 hours have passed since the last complete one, also after a
+  server restart. Titles deleted from Jellyfin are removed from the collection
+  only by that one or "Sync now". The "MDBList Sync" scheduled task has no
+  schedule of its own: it's there to start one by hand
 - Per-category toggles, and a "sync after library scan" option
 - An item Jellyfin can't save watched status or a rating for is skipped
   with a warning in the log (naming the item and its user data keys), and

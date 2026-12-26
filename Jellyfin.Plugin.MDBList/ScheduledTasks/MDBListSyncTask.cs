@@ -37,7 +37,7 @@ public class MDBListSyncTask : IScheduledTask
     public string Key => "MDBListSync";
 
     /// <inheritdoc />
-    public string Description => "Full push-and-pull reconciliation of watched status, ratings, and collection with MDBList.";
+    public string Description => "Full push-and-pull reconciliation of watched status, ratings, and collection with MDBList. Runs by itself once a day, with the activity check.";
 
     /// <inheritdoc />
     public string Category => "MDBList";
@@ -45,22 +45,17 @@ public class MDBListSyncTask : IScheduledTask
     /// <inheritdoc />
     public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
     {
-        return
-        [
-            new TaskTriggerInfo
-            {
-                Type = TaskTriggerInfoType.IntervalTrigger,
-                IntervalTicks = TimeSpan.FromHours(24).Ticks,
-            },
-        ];
+        // None: the activity check does it once a day. This is to start it by
+        // hand, or for a schedule of your own.
+        return [];
     }
 
     /// <inheritdoc />
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
-        // allowRemovals: true -- the deliberate 24h reconciliation backstop,
-        // trusted to actually remove things from MDBList (still subject to
-        // SyncPayloadBuilder's magnitude circuit-breaker).
+        // allowRemovals: true -- a deliberate full sync, trusted to actually
+        // remove things from MDBList (still subject to SyncPayloadBuilder's
+        // magnitude circuit-breaker).
         await _orchestrator.RunAllLinkedUsersAsync(allowRemovals: true, cancellationToken).ConfigureAwait(false);
         progress.Report(100);
     }

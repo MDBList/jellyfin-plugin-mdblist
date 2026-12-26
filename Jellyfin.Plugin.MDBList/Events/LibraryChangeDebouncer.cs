@@ -25,9 +25,19 @@ public sealed class LibraryChangeDebouncer : IDisposable
 {
     private static readonly TimeSpan DebounceWindow = TimeSpan.FromSeconds(10);
 
+    // Titles can keep being added one by one: each sync takes a few of the 1000
+    // API calls a free account has a day, so those within this time share one
+    private static readonly TimeSpan MinInterval = TimeSpan.FromMinutes(10);
+
+    // How long to wait for a sync already in progress, which may have read the
+    // library before the change
+    private static readonly TimeSpan BusyWait = TimeSpan.FromMinutes(30);
+
     private readonly SyncOrchestrator _orchestrator;
     private readonly ILogger<LibraryChangeDebouncer> _logger;
     private readonly Timer _timer;
+    private readonly object _gate = new();
+    private DateTime _nextAt = DateTime.MinValue;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="LibraryChangeDebouncer"/> class.
@@ -58,7 +68,10 @@ public sealed class LibraryChangeDebouncer : IDisposable
             return;
         }
 
-        _timer.Change(DebounceWindow, Timeout.InfiniteTimeSpan);
+        lock (_gate)
+        {
+            _timer.Change(DelayUntil(_nextAt, DateTime.UtcNow), Timeout.InfiniteTimeSpan);
+        }
     }
 
     /// <inheritdoc />
@@ -67,8 +80,25 @@ public sealed class LibraryChangeDebouncer : IDisposable
         _timer.Dispose();
     }
 
+    /// <summary>
+    /// How long after a library change to sync: once it's quiet, but not too
+    /// soon after the last such sync.
+    /// </summary>
+    /// <param name="nextAt">When the next one may start.</param>
+    /// <param name="now">The change's time.</param>
+    /// <returns>The delay.</returns>
+    internal static TimeSpan DelayUntil(DateTime nextAt, DateTime now)
+    {
+        return nextAt - now > DebounceWindow ? nextAt - now : DebounceWindow;
+    }
+
     private void OnTimerElapsed(object? state)
     {
+        lock (_gate)
+        {
+            _nextAt = DateTime.UtcNow + MinInterval;
+        }
+
         _ = Task.Run(async () =>
         {
             // Each linked user has their own SyncAfterLibraryScan toggle,
@@ -83,9 +113,9 @@ public sealed class LibraryChangeDebouncer : IDisposable
                     // precisely the incident vector this guards against (a
                     // network mount or scan-in-progress state can make
                     // items legitimately, transiently disappear from a
-                    // query); removals still wait for the 24h timer or
+                    // query); removals still wait for the daily full sync or
                     // manual "Sync now".
-                    await _orchestrator.RunAsync(config.JellyfinUserId, allowRemovals: false, CancellationToken.None).ConfigureAwait(false);
+                    await _orchestrator.RunAsync(config.JellyfinUserId, allowRemovals: false, BusyWait, CancellationToken.None).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {

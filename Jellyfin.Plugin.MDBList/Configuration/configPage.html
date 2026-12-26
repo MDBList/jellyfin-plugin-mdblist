@@ -300,6 +300,10 @@
                     headers: { accept: 'application/json' }
                 }).then(function (result) {
                     Dashboard.hideLoadingMsg();
+                    if (result.Busy) {
+                        Dashboard.alert({ message: 'A sync is already running. Try again when it finishes.' });
+                    }
+
                     page.querySelector('#lastRunSummary').textContent = result.LastRunSummary
                         ? 'Last run: ' + result.LastRunSummary
                         : 'No sync has run yet.';
