@@ -1,7 +1,7 @@
 ---
 name: "MDBList"
 guid: "cbca79d7-ecde-4030-833c-3862f3c3a737"
-version: "1.0.0.24"
+version: "1.0.0.25"
 targetAbi: "10.11.0.0"
 framework: "net9.0"
 overview: "Two-way sync of watched status and ratings, plus collection sync, against MDBList"
@@ -15,6 +15,29 @@ owner: "linaspurinis"
 artifacts:
 - "Jellyfin.Plugin.MDBList.dll"
 changelog: >
+  1.0.0.25: Watched and ratings sync is rebuilt to be simpler and
+  steadier, with about half the API calls. New: resume points from
+  MDBList, per user and off by default, to continue in Jellyfin what you
+  paused on another device. A title you finish on another device now
+  leaves Continue Watching. A change made in Jellyfin that can't be sent
+  right away is kept, also through a restart, and sent by the next sync.
+  A title added to Jellyfin gets the watched status and rating it has on
+  MDBList, and several copies of a title now share theirs. Movies with
+  only a TVDB id are synced too. An item Jellyfin can't save no longer
+  stops the rest of the sync. The daily full sync now runs 24 hours
+  after the last complete one, also after a restart, and is started by
+  the 15-minute check: the "MDBList Sync" scheduled task has no schedule
+  of its own any more and is there to start one by hand. Syncing waits
+  once MDBList's daily API limit is reached. Skipping through a video
+  sends its position once, when you stop. Fixed disconnecting, or
+  connecting another account, during a sync or a login renewal leaving
+  the old account or its sync state behind; a login MDBList won't renew
+  is now shown in the settings. Changed: a title marked unwatched or
+  un-rated while the plugin is off or that sync is turned off is no
+  longer removed from MDBList, and can get its status back from there:
+  do it again with the plugin on.
+
+
   1.0.0.24: Deleting a title from Jellyfin no longer removes its watched
   status and rating from MDBList; only the collection follows what's in
   the library (#9). A title whose metadata gains an id, such as a TMDb
