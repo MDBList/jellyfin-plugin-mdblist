@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -185,14 +184,15 @@ public class LiveSyncService
         {
             _logger.LogDebug(ex, "MDBList live push for {Item} failed, the next sync sends it", item.Name);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // The sync state couldn't be read or saved
-            _logger.LogWarning(ex, "MDBList live push for {Item} failed", item.Name);
-        }
         catch (ObjectDisposedException)
         {
             // Jellyfin is shutting down
+        }
+        catch (Exception ex)
+        {
+            // E.g. the sync state couldn't be saved. Nothing awaits this, so
+            // it would be lost without a trace.
+            _logger.LogWarning(ex, "MDBList live push for {Item} failed", item.Name);
         }
     }
 

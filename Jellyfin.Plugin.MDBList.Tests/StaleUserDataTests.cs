@@ -153,8 +153,16 @@ public class StaleUserDataTests
         Assert.True(env.LastSavedUserData.IsFavorite);
     }
 
-    [Fact]
-    public void ChangeWatched_WhenSaveThrowsInvalidOperation_RestoresFields()
+    public static TheoryData<Exception> SaveFailures => new()
+    {
+        new InvalidOperationException("duplicate key"),
+        new Microsoft.EntityFrameworkCore.DbUpdateException("UNIQUE constraint failed"),
+        new TimeoutException("database is locked"),
+    };
+
+    [Theory]
+    [MemberData(nameof(SaveFailures), DisableDiscoveryEnumeration = true)]
+    public void ChangeWatched_WhenJellyfinCannotSave_SkipsTheItemAndRestoresFields(Exception failure)
     {
         var itemId = Guid.NewGuid();
         var user = CreateUser();
@@ -162,7 +170,7 @@ public class StaleUserDataTests
 
         var env = new FakeJellyfinEnv(user, itemId, freshDbItem, freshDbItem)
         {
-            ThrowOnSave = new InvalidOperationException("duplicate key"),
+            ThrowOnSave = failure,
         };
         var existingData = new UserItemData
         {
@@ -179,6 +187,17 @@ public class StaleUserDataTests
         Assert.False(existingData.Played);
         Assert.Equal(0, existingData.PlayCount);
         Assert.Equal(MidPlaybackTime, existingData.LastPlayedDate);
+    }
+
+    [Fact]
+    public void ChangeWatched_WhenJellyfinIsShuttingDown_EndsTheSync()
+    {
+        var itemId = Guid.NewGuid();
+        var user = CreateUser();
+        var movie = CreateMovie(itemId, "Sample Movie");
+        var env = new FakeJellyfinEnv(user, itemId, movie, movie) { ThrowOnSave = new ObjectDisposedException("db") };
+
+        Assert.Throws<ObjectDisposedException>(() => TryChange(env, user, SyncKind.Watched, Record(itemId), TitleRules.Date(CompletedTime)));
     }
 
     [Fact]
@@ -461,6 +480,19 @@ public class StaleUserDataTests
         {
             System.IO.File.Delete(path);
         }
+    }
+
+    [Fact]
+    public async Task HandleAsync_AnUnexpectedFailure_IsHandled()
+    {
+        // Nothing awaits a live push: what it throws would be lost without a
+        // trace. Here there's no sync to queue it with.
+        var user = CreateUser();
+        var movie = CreateMovie(Guid.NewGuid(), "A");
+        movie.ProviderIds = new() { ["Tmdb"] = "603" };
+        var liveSync = CreateLiveSync(new FakeJellyfinEnv(user, movie.Id, movie, movie));
+
+        await liveSync.HandleAsync(SyncKind.Watched, user.Id, movie, new UserItemData { Key = "k" }, certain: true, FinishedAtTime);
     }
 
     private static SyncOrchestrator CreateOrchestrator()
