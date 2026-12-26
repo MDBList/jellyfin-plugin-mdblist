@@ -17,7 +17,8 @@ an equivalent Kodi addon.
 - Two-way ratings sync
 - Collection/library push (Jellyfin → MDBList)
 - Live playback scrobbling: start, pause, resume, seek and stop are sent
-  right away, plus the current progress every 15 minutes while playing;
+  right away (a seek once you stop skipping), plus the current progress
+  every 15 minutes while playing;
   pre-rolls (cinema mode intros), trailers and other extras are ignored.
   A play counts on MDBList only when it stops at or past 80%; a pause keeps
   the position to resume from, and a play already recorded in the last 24

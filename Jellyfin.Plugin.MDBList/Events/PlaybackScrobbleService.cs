@@ -48,11 +48,11 @@ public sealed class PlaybackScrobbleService
     // Progress ticks arrive about every second; a start already carries the
     // progress and MDBList runs the session on from it, so periodic pushes
     // only matter when the server never sees a stop (crash, killed client).
-    // Pause, resume, seek and stop are still sent right away.
+    // Pause, resume and stop are still sent right away.
     private static readonly TimeSpan MinProgressInterval = TimeSpan.FromMinutes(15);
 
     // A tick whose position is further than this from where steady playback
-    // would have put it is a seek, sent right away: MDBList runs progress on
+    // would have put it is a seek, sent once it's over: MDBList runs progress on
     // from the last push, so it would be off until the next one otherwise.
     private static readonly TimeSpan SeekTolerance = TimeSpan.FromSeconds(30);
 
@@ -141,6 +141,7 @@ public sealed class PlaybackScrobbleService
             }
 
             state.WasPaused = true;
+            state.Seek.Drop();
             Dispatch(e, PauseEndpoint, playedToCompletion: false);
             return;
         }
@@ -157,6 +158,15 @@ public sealed class PlaybackScrobbleService
 
         var now = DateTime.UtcNow;
         var seeking = !resuming && IsSeek(state.LastSentPositionTicks, state.LastSentAt, e.PlaybackPositionTicks, now);
+        if (!seeking)
+        {
+            state.Seek.Drop();
+        }
+        else if (!state.Seek.IsOver(e.PlaybackPositionTicks, now))
+        {
+            return;
+        }
+
         if (!resuming && !seeking && now - state.LastSentAt < MinProgressInterval)
         {
             return;
@@ -409,8 +419,9 @@ public sealed class PlaybackScrobbleService
     /// <param name="lastSentAt">When it was pushed.</param>
     /// <param name="positionTicks">The tick's position.</param>
     /// <param name="now">The tick's time.</param>
+    /// <param name="tolerance">How far off it may be, <see cref="SeekTolerance"/> when null.</param>
     /// <returns>True when the tick is a seek.</returns>
-    internal static bool IsSeek(long? lastPositionTicks, DateTime lastSentAt, long? positionTicks, DateTime now)
+    internal static bool IsSeek(long? lastPositionTicks, DateTime lastSentAt, long? positionTicks, DateTime now, TimeSpan? tolerance = null)
     {
         if (lastPositionTicks is null || positionTicks is null)
         {
@@ -418,7 +429,7 @@ public sealed class PlaybackScrobbleService
         }
 
         var expected = lastPositionTicks.Value + (now - lastSentAt).Ticks;
-        return Math.Abs(positionTicks.Value - expected) > SeekTolerance.Ticks;
+        return Math.Abs(positionTicks.Value - expected) > (tolerance ?? SeekTolerance).Ticks;
     }
 
     internal static double? ComputeProgress(long? runTimeTicks, long? positionTicks)
@@ -437,6 +448,8 @@ public sealed class PlaybackScrobbleService
         public bool WasPaused { get; set; }
 
         public bool TitleUnknown { get; set; }
+
+        public SeekHold Seek { get; } = new();
 
         public DateTime LastSentAt { get; set; } = DateTime.MinValue;
 
