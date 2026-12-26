@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
-using System.Reflection;
+using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Plugin.MDBList.Api;
 using Jellyfin.Plugin.MDBList.Events;
 using Jellyfin.Plugin.MDBList.Library;
 using Jellyfin.Plugin.MDBList.Sync;
+using MdbListSync;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Library;
@@ -29,7 +31,7 @@ public class StaleUserDataTests
     private static readonly DateTime FinishedAtTime = new(2026, 12, 10, 4, 15, 30, 500, DateTimeKind.Utc);
 
     [Fact]
-    public void SetRating_UsesFreshItemAndPreservesCompletedWatchState()
+    public void ChangeRating_UsesFreshItemAndPreservesCompletedWatchState()
     {
         var itemId = Guid.NewGuid();
         var user = CreateUser();
@@ -56,9 +58,9 @@ public class StaleUserDataTests
             Rating = null,
         });
 
-        var saved = CreateRatingsSync(env).SetRating(user, itemId, 8);
+        var saved = TryChange(env, user, SyncKind.Ratings, Record(itemId), "8");
 
-        Assert.Equal(WriteOutcome.Saved, saved);
+        Assert.True(saved);
         Assert.Equal(0, env.GetItemByIdCalls);
         Assert.Equal(1, env.RetrieveItemCalls);
         Assert.Same(freshDbItem, env.LastSavedItem);
@@ -71,7 +73,7 @@ public class StaleUserDataTests
     }
 
     [Fact]
-    public void SetRating_UnrateMapsZeroToNullOnFreshItem()
+    public void ChangeRating_UnrateMapsZeroToNullOnFreshItem()
     {
         var itemId = Guid.NewGuid();
         var user = CreateUser();
@@ -86,16 +88,16 @@ public class StaleUserDataTests
             Rating = 8,
         });
 
-        var saved = CreateRatingsSync(env).SetRating(user, itemId, 0);
+        var saved = TryChange(env, user, SyncKind.Ratings, Record(itemId, rating: 8), null);
 
-        Assert.Equal(WriteOutcome.Saved, saved);
+        Assert.True(saved);
         Assert.NotNull(env.LastSavedUserData);
         Assert.Null(env.LastSavedUserData!.Rating);
         Assert.True(env.LastSavedUserData.Played);
     }
 
     [Fact]
-    public void SetRating_KeepsARatingChangedInJellyfinDuringTheSync()
+    public void ChangeRating_KeepsARatingChangedInJellyfinDuringTheSync()
     {
         var itemId = Guid.NewGuid();
         var user = CreateUser();
@@ -105,14 +107,14 @@ public class StaleUserDataTests
         var env = new FakeJellyfinEnv(user, itemId, freshDbItem, freshDbItem);
         env.SetInstanceUserData(freshDbItem, new UserItemData { Key = itemId.ToString("N"), Rating = 6 });
 
-        var saved = CreateRatingsSync(env).SetRating(user, itemId, 8, expected: 0);
+        var saved = TryChange(env, user, SyncKind.Ratings, Record(itemId), "8");
 
-        Assert.Equal(WriteOutcome.ChangedLocally, saved);
+        Assert.False(saved);
         Assert.Null(env.LastSavedUserData);
     }
 
     [Fact]
-    public void SetWatched_UsesFreshItemAndPreservesExistingRatingAndFavorite()
+    public void ChangeWatched_UsesFreshItemAndPreservesExistingRatingAndFavorite()
     {
         var itemId = Guid.NewGuid();
         var user = CreateUser();
@@ -137,10 +139,9 @@ public class StaleUserDataTests
             IsFavorite = true,
         });
 
-        var (outcome, savedDate, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(false, 0, null), played: true, playCount: 1, lastPlayedDate: CompletedTime);
+        var saved = TryChange(env, user, SyncKind.Watched, Record(itemId), TitleRules.Date(CompletedTime));
 
-        Assert.Equal(WriteOutcome.Saved, outcome);
-        Assert.Equal(CompletedTime, savedDate);
+        Assert.True(saved);
         Assert.Equal(0, env.GetItemByIdCalls);
         Assert.Equal(1, env.RetrieveItemCalls);
         Assert.Same(freshDbItem, env.LastSavedItem);
@@ -153,7 +154,7 @@ public class StaleUserDataTests
     }
 
     [Fact]
-    public void SetWatched_WhenSaveThrowsInvalidOperation_RestoresFields()
+    public void ChangeWatched_WhenSaveThrowsInvalidOperation_RestoresFields()
     {
         var itemId = Guid.NewGuid();
         var user = CreateUser();
@@ -172,9 +173,9 @@ public class StaleUserDataTests
         };
         env.SetInstanceUserData(freshDbItem, existingData);
 
-        var (outcome, _, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(false, 0, MidPlaybackTime), played: true, playCount: 1, lastPlayedDate: CompletedTime);
+        var saved = TryChange(env, user, SyncKind.Watched, Record(itemId, lastPlayed: MidPlaybackTime), TitleRules.Date(CompletedTime));
 
-        Assert.Equal(WriteOutcome.Failed, outcome);
+        Assert.False(saved);
         Assert.False(existingData.Played);
         Assert.Equal(0, existingData.PlayCount);
         Assert.Equal(MidPlaybackTime, existingData.LastPlayedDate);
@@ -220,7 +221,7 @@ public class StaleUserDataTests
     }
 
     [Fact]
-    public void StampFinishedAt_WhenFreshItemNoLongerPlayedToCompletion_SkipsSave()
+    public void StampFinishedAt_WhenStartedAgainAlready_IsStillAWatch()
     {
         var itemId = Guid.NewGuid();
         var user = CreateUser();
@@ -249,12 +250,12 @@ public class StaleUserDataTests
         var result = CreateLiveSync(env).StampFinishedAt(user.Id, eventItem, eventUserData, FinishedAtTime);
 
         Assert.Null(env.LastSavedItem);
-        Assert.False(result.Played);
-        Assert.Equal(MidPlaybackTime, result.LastPlayedDate);
+        Assert.True(result.Played);
+        Assert.Equal(new DateTime(2026, 12, 10, 4, 15, 30, DateTimeKind.Utc), result.LastPlayedDate);
     }
 
     [Fact]
-    public void SetRating_WhenSaveThrowsInvalidOperation_RestoresRating()
+    public void ChangeRating_WhenSaveThrowsInvalidOperation_RestoresRating()
     {
         var itemId = Guid.NewGuid();
         var user = CreateUser();
@@ -273,9 +274,9 @@ public class StaleUserDataTests
         };
         env.SetInstanceUserData(freshDbItem, existingData);
 
-        var saved = CreateRatingsSync(env).SetRating(user, itemId, 9);
+        var saved = TryChange(env, user, SyncKind.Ratings, Record(itemId, rating: 7), "9");
 
-        Assert.Equal(WriteOutcome.Failed, saved);
+        Assert.False(saved);
         Assert.Equal(7, existingData.Rating);
     }
 
@@ -292,7 +293,7 @@ public class StaleUserDataTests
     }
 
     [Fact]
-    public void SetRating_MissingItem_ReturnsFalseWithoutSaving()
+    public void ChangeRating_MissingItem_ReturnsFalseWithoutSaving()
     {
         // Gone since the snapshot: not saved, so the pull doesn't record the
         // rating as synced for an item that was never written
@@ -300,14 +301,14 @@ public class StaleUserDataTests
         var user = CreateUser();
         var env = new FakeJellyfinEnv(user, itemId, null, null);
 
-        var saved = CreateRatingsSync(env).SetRating(user, itemId, 8);
+        var saved = TryChange(env, user, SyncKind.Ratings, Record(itemId), "8");
 
-        Assert.Equal(WriteOutcome.Missing, saved);
+        Assert.False(saved);
         Assert.Null(env.LastSavedItem);
     }
 
     [Fact]
-    public void SetWatched_MissingItem_ReturnsNotSavedWithoutSaving()
+    public void ChangeWatched_MissingItem_ReturnsNotSavedWithoutSaving()
     {
         // Gone since the snapshot (deleted, or replaced under a new id): not
         // saved, so the pull doesn't record the key as synced -- a later push
@@ -316,14 +317,14 @@ public class StaleUserDataTests
         var user = CreateUser();
         var env = new FakeJellyfinEnv(user, itemId, null, null);
 
-        var (outcome, _, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(false, 0, null), played: true, playCount: 1, lastPlayedDate: CompletedTime);
+        var saved = TryChange(env, user, SyncKind.Watched, Record(itemId), TitleRules.Date(CompletedTime));
 
-        Assert.Equal(WriteOutcome.Missing, outcome);
+        Assert.False(saved);
         Assert.Null(env.LastSavedItem);
     }
 
     [Fact]
-    public void SetWatched_RewatchedSinceTheSnapshot_SkipsTheRemoteRemoval()
+    public void ChangeWatched_RewatchedSinceTheSnapshot_SkipsTheRemoteRemoval()
     {
         // Emby issue #10: the pull decided on the snapshot (watched once), but
         // the item was re-watched since -- that newer local watch wins
@@ -339,14 +340,14 @@ public class StaleUserDataTests
             LastPlayedDate = CompletedTime,
         });
 
-        var (outcome, _, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(true, 1, MidPlaybackTime), played: false, playCount: 0, lastPlayedDate: null);
+        var saved = TryChange(env, user, SyncKind.Watched, Record(itemId, played: true, playCount: 1, lastPlayed: MidPlaybackTime), null);
 
-        Assert.Equal(WriteOutcome.ChangedLocally, outcome);
+        Assert.False(saved);
         Assert.Null(env.LastSavedItem);
     }
 
     [Fact]
-    public void SetWatched_RemoteWatchForAnItemStillUnwatchedWhosePositionMoved_IsSkippedForAFullPull()
+    public void ChangeWatched_RemoteWatchForAnItemStillUnwatchedWhosePositionMoved_IsSkippedForAFullPull()
     {
         // Unwatched in the snapshot, partly played since (position and date
         // moved, still unwatched): no push carries the skipped remote watch
@@ -363,14 +364,14 @@ public class StaleUserDataTests
             LastPlayedDate = CompletedTime,
         });
 
-        var (outcome, _, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(false, 0, null), played: true, playCount: 1, lastPlayedDate: CompletedTime);
+        var saved = TryChange(env, user, SyncKind.Watched, Record(itemId), TitleRules.Date(CompletedTime));
 
-        Assert.Equal(WriteOutcome.ChangedLocallyStillUnwatched, outcome);
+        Assert.False(saved);
         Assert.Null(env.LastSavedItem);
     }
 
     [Fact]
-    public void SetWatched_RemoteWatchForAnItemUnwatchedSinceTheSnapshot_IsLeftToThePush()
+    public void ChangeWatched_RemoteWatchForAnItemUnwatchedSinceTheSnapshot_IsLeftToThePush()
     {
         // Watched in the snapshot, unwatched since: the push sends that
         // unwatch, and a full pull must not bring the remote watch back
@@ -386,14 +387,14 @@ public class StaleUserDataTests
             LastPlayedDate = MidPlaybackTime,
         });
 
-        var (outcome, _, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(true, 1, MidPlaybackTime), played: true, playCount: 1, lastPlayedDate: CompletedTime);
+        var saved = TryChange(env, user, SyncKind.Watched, Record(itemId, played: true, playCount: 1, lastPlayed: MidPlaybackTime), TitleRules.Date(CompletedTime));
 
-        Assert.Equal(WriteOutcome.ChangedLocally, outcome);
+        Assert.False(saved);
         Assert.Null(env.LastSavedItem);
     }
 
     [Fact]
-    public void SetWatched_ChangeHiddenByTheStaleCache_IsStillSeen()
+    public void ChangeWatched_ChangeHiddenByTheStaleCache_IsStillSeen()
     {
         // The cached instance still shows the snapshot's state; the fresh
         // item from the database has the unwatch made since
@@ -417,34 +418,49 @@ public class StaleUserDataTests
             LastPlayedDate = MidPlaybackTime,
         });
 
-        var (outcome, _, _) = CreateWatchedSync(env).SetWatched(user, Record(itemId), new LocalWatchState(true, 1, MidPlaybackTime), played: true, playCount: 1, lastPlayedDate: CompletedTime);
+        var saved = TryChange(env, user, SyncKind.Watched, Record(itemId, played: true, playCount: 1, lastPlayed: MidPlaybackTime), TitleRules.Date(CompletedTime));
 
-        Assert.Equal(WriteOutcome.ChangedLocally, outcome);
+        Assert.False(saved);
         Assert.Null(env.LastSavedItem);
     }
 
     [Fact]
-    public async Task HandleAsync_ItemDeletedWhileWaitingForSync_ReleasesTheLock()
+    public async Task HandleAsync_WhileASyncRunsAndSignedOut_KeepsTheChangeQueued()
     {
-        // A live push waits behind a running sync; the item is deleted
-        // meanwhile. The push is dropped -- and must still release the sync
-        // lock, or every later sync and live push stays blocked
-        var itemId = Guid.NewGuid();
+        // Queued right away, not after waiting for the sync; then there's no
+        // token to send it with. And the sync lock is released again.
+        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "mdblist-live-" + Guid.NewGuid().ToString("N") + ".json");
         var user = CreateUser();
-        var eventItem = CreateMovie(itemId, "Deleted While Waiting");
-        var env = new FakeJellyfinEnv(user, itemId, eventItem, null);
+        var movie = CreateMovie(Guid.NewGuid(), "A");
+        movie.ProviderIds = new() { ["Tmdb"] = "603" };
+        var env = new FakeJellyfinEnv(user, movie.Id, movie, movie);
         var orchestrator = CreateOrchestrator();
-        var liveSync = CreateLiveSync(env, orchestrator);
+        using var store = SyncStateStore.ForFile(path);
+        using var oauth = new OAuthService(null!, null!, store, NullLogger<OAuthService>.Instance);
+        var twoWaySync = new TwoWaySync(store, null!, env.LibraryManager, env.UserDataManager, NullLogger<TwoWaySync>.Instance);
+        var liveSync = new LiveSyncService(env.UserManager, env.LibraryManager, env.UserDataManager, oauth, twoWaySync, orchestrator, NullLogger<LiveSyncService>.Instance);
+        try
+        {
+            var runningSync = orchestrator.TryLock();
+            var push = liveSync.HandleAsync(SyncKind.Watched, user.Id, movie, new UserItemData { Key = "k" }, certain: true, FinishedAtTime);
+            for (var i = 0; i < 100 && !await twoWaySync.HasQueuedAsync(SyncKind.Watched, user.Id, CancellationToken.None); i++)
+            {
+                await Task.Delay(50);
+            }
 
-        var runningSync = orchestrator.TryLock();
-        Assert.NotNull(runningSync);
-        var push = liveSync.HandleAsync(user.Id, eventItem, new UserItemData { Key = "k", Played = true }, pushWatched: true, pushRating: false, finishedAt: null);
-        runningSync!.Dispose();
-        await push.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(push.IsCompleted);
+            runningSync!.Dispose();
+            await push.WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.Equal(1, env.RetrieveItemCalls);
-        using var next = orchestrator.TryLock();
-        Assert.NotNull(next);
+            var (_, queue, _) = await store.GetSyncStateAsync(user.Id, SyncCategory.Watched, CancellationToken.None);
+            Assert.Equal((null, TitleRules.Date(FinishedAtTime)), (Assert.Single(queue).Value.Value, Assert.Single(queue).Value.At));
+            using var next = orchestrator.TryLock();
+            Assert.NotNull(next);
+        }
+        finally
+        {
+            System.IO.File.Delete(path);
+        }
     }
 
     private static SyncOrchestrator CreateOrchestrator()
@@ -459,30 +475,14 @@ public class StaleUserDataTests
             null!,
             null!,
             null!,
-            null!,
             NullLogger<SyncOrchestrator>.Instance);
     }
 
-    private static RatingsSync CreateRatingsSync(FakeJellyfinEnv env)
+    private static bool TryChange(FakeJellyfinEnv env, User user, SyncKind kind, SnapshotItem record, string? value)
     {
-        return new RatingsSync(
-            null!,
-            null!,
-            null!,
-            env.LibraryManager,
-            env.UserDataManager,
-            NullLogger<RatingsSync>.Instance);
-    }
-
-    private static WatchedSync CreateWatchedSync(FakeJellyfinEnv env)
-    {
-        return new WatchedSync(
-            null!,
-            null!,
-            null!,
-            env.LibraryManager,
-            env.UserDataManager,
-            NullLogger<WatchedSync>.Instance);
+        var title = UserDataLibrary.ToTitle(kind, record);
+        return new UserDataLibrary(kind, user, env.LibraryManager, env.UserDataManager, NullLogger.Instance)
+            .TryChange(title, title.Copies[0], value, out _);
     }
 
     private static LiveSyncService CreateLiveSync(FakeJellyfinEnv env, SyncOrchestrator? orchestrator = null)
@@ -493,14 +493,17 @@ public class StaleUserDataTests
             env.UserDataManager,
             null!,
             null!,
-            null!,
             orchestrator!,
             NullLogger<LiveSyncService>.Instance);
     }
 
-    private static SnapshotItem Record(Guid itemId)
+    private static SnapshotItem Record(Guid itemId, bool played = false, int playCount = 0, DateTime? lastPlayed = null, double? rating = null)
     {
-        return new SnapshotItem { Type = "movie", ItemId = itemId, Ids = new Api.Models.MediaIds { Tmdb = 1 }, Title = "Sample Movie" };
+        return new SnapshotItem
+        {
+            Type = "movie", ItemId = itemId, Ids = new Api.Models.MediaIds { Tmdb = 1 }, Title = "Sample Movie",
+            Played = played, PlayCount = playCount, LastPlayedDate = lastPlayed, Rating = rating,
+        };
     }
 
     private static User CreateUser()
@@ -515,132 +518,5 @@ public class StaleUserDataTests
             Id = id,
             Name = name,
         };
-    }
-
-    private sealed class TestMovie : Movie
-    {
-        public override List<string> GetUserDataKeys()
-        {
-            return [Id.ToString("N")];
-        }
-    }
-
-    private sealed class FakeJellyfinEnv
-    {
-        private readonly Dictionary<BaseItem, UserItemData> _userDataByInstance = new(ReferenceEqualityComparer.Instance);
-        private readonly User _testUser;
-        private readonly Guid _itemId;
-        private readonly BaseItem? _cachedItem;
-        private readonly BaseItem? _freshItem;
-
-        public FakeJellyfinEnv(User user, Guid itemId, BaseItem? cachedItem, BaseItem? freshItem)
-        {
-            _testUser = user;
-            _itemId = itemId;
-            _cachedItem = cachedItem;
-            _freshItem = freshItem;
-
-            LibraryManager = CallbackProxy<ILibraryManager>.Create(InvokeLibraryManager);
-            UserDataManager = CallbackProxy<IUserDataManager>.Create(InvokeUserDataManager);
-            UserManager = CallbackProxy<IUserManager>.Create(InvokeUserManager);
-        }
-
-        public ILibraryManager LibraryManager { get; }
-
-        public IUserDataManager UserDataManager { get; }
-
-        public IUserManager UserManager { get; }
-
-        public int GetItemByIdCalls { get; private set; }
-
-        public int RetrieveItemCalls { get; private set; }
-
-        public BaseItem? LastSavedItem { get; private set; }
-
-        public UserItemData? LastSavedUserData { get; private set; }
-
-        public Exception? ThrowOnSave { get; set; }
-
-        public void SetInstanceUserData(BaseItem item, UserItemData data)
-        {
-            _userDataByInstance[item] = data;
-        }
-
-        private object? InvokeLibraryManager(MethodInfo method, object?[]? args)
-        {
-            switch (method.Name)
-            {
-                case nameof(ILibraryManager.GetItemById):
-                    GetItemByIdCalls++;
-                    return args is [Guid gid] && gid == _itemId ? _cachedItem : null;
-                case nameof(ILibraryManager.RetrieveItem):
-                    RetrieveItemCalls++;
-                    return args is [Guid rid] && rid == _itemId ? _freshItem : null;
-                default:
-                    throw new NotImplementedException($"Unexpected ILibraryManager call: {method.Name}");
-            }
-        }
-
-        private object? InvokeUserDataManager(MethodInfo method, object?[]? args)
-        {
-            switch (method.Name)
-            {
-                case nameof(IUserDataManager.GetUserData):
-                    if (args is [User, BaseItem item] && _userDataByInstance.TryGetValue(item, out var data))
-                    {
-                        return data;
-                    }
-
-                    return null;
-                case nameof(IUserDataManager.SaveUserData):
-                    if (ThrowOnSave is not null)
-                    {
-                        throw ThrowOnSave;
-                    }
-
-                    if (args is [User, BaseItem savedItem, UserItemData savedData, ..])
-                    {
-                        LastSavedItem = savedItem;
-                        LastSavedUserData = savedData;
-                        _userDataByInstance[savedItem] = savedData;
-                    }
-
-                    return null;
-                default:
-                    throw new NotImplementedException($"Unexpected IUserDataManager call: {method.Name}");
-            }
-        }
-
-        private object? InvokeUserManager(MethodInfo method, object?[]? args)
-        {
-            return method.Name switch
-            {
-                nameof(IUserManager.GetUserById) => args is [Guid uid] && uid == _testUser.Id ? _testUser : null,
-                _ => throw new NotImplementedException($"Unexpected IUserManager call: {method.Name}"),
-            };
-        }
-    }
-
-    private class CallbackProxy<T> : DispatchProxy
-        where T : class
-    {
-        private Func<MethodInfo, object?[]?, object?>? _handler;
-
-        public static T Create(Func<MethodInfo, object?[]?, object?> handler)
-        {
-            object proxy = Create<T, CallbackProxy<T>>();
-            ((CallbackProxy<T>)proxy)._handler = handler;
-            return (T)proxy;
-        }
-
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
-        {
-            if (targetMethod is null || _handler is null)
-            {
-                throw new InvalidOperationException("Proxy not initialized.");
-            }
-
-            return _handler(targetMethod, args);
-        }
     }
 }

@@ -169,7 +169,7 @@
                         return;
                     }
 
-                    if (result.Status === 'expired' || result.Status === 'denied') {
+                    if (result.Status === 'expired' || result.Status === 'denied' || result.Status === 'error') {
                         page.querySelector('#pollStatus').textContent = result.Message || 'Authorization failed.';
                         return;
                     }

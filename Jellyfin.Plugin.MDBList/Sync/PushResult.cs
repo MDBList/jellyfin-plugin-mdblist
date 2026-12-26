@@ -10,6 +10,9 @@ public class PushResult
     /// </summary>
     public int PushedAdd { get; set; }
 
+    /// <summary>Gets or sets the number of rejected additions.</summary>
+    public int SkippedAdd { get; set; }
+
     /// <summary>
     /// Gets or sets how many items were pushed as removed.
     /// </summary>

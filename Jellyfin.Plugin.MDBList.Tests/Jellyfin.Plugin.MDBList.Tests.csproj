@@ -24,4 +24,8 @@
     <ProjectReference Include="..\Jellyfin.Plugin.MDBList\Jellyfin.Plugin.MDBList.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <None Update="sync_scenarios.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

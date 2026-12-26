@@ -22,7 +22,7 @@ namespace Jellyfin.Plugin.MDBList.Events;
 /// of player_monitor.py. One-way and independent of watched-status sync:
 /// the server uses this feed for its own watched-marking (at >=80% progress)
 /// and "continue watching" position, so this never writes back to Jellyfin
-/// and needs none of WatchedSync's echo-loop guards.
+/// and needs none of LiveSyncService's echo-loop guards.
 ///
 /// Kodi needed its own interval timer because xbmc.Player only fires
 /// discrete pause/resume/seek callbacks. Jellyfin already reports playback
@@ -368,7 +368,9 @@ public sealed class PlaybackScrobbleService
 
         if (item is Movie)
         {
+            // Unlike the sync, MDBList's scrobbling doesn't know movies by TVDB id
             var ids = MediaIdMapper.MapMovieIds(item.ProviderIds);
+            ids.Tvdb = null;
             if (ids.IsEmpty)
             {
                 return null;

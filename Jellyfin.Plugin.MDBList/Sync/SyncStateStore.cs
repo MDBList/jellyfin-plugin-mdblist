@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
+using MdbListSync;
 using MediaBrowser.Common.Configuration;
 
 namespace Jellyfin.Plugin.MDBList.Sync;
@@ -77,20 +78,21 @@ public sealed class SyncStateStore : IDisposable
     }
 
     /// <summary>
-    /// Gets the incremental-pull cursor for a category. Null means no pull
-    /// has ever succeeded, so the next pull must be a full one.
+    /// Gets the state of the watched or ratings sync.
     /// </summary>
     /// <param name="userId">The Jellyfin user.</param>
     /// <param name="category">The sync category.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The cursor, or null.</returns>
-    public async Task<string?> GetSyncedAtAsync(Guid userId, SyncCategory category, CancellationToken cancellationToken)
+    /// <returns>A copy of <see cref="CategoryState.Seen"/> and <see cref="CategoryState.Queue"/>, and <see cref="CategoryState.SyncedAt"/>.</returns>
+    internal async Task<(Dictionary<string, SeenCopy> Seen, Dictionary<string, QueuedChange> Queue, string? SyncedAt)> GetSyncStateAsync(
+        Guid userId, SyncCategory category, CancellationToken cancellationToken)
     {
         await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var file = await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
-            return TryGetUserState(file, userId, out var userState) ? GetCategoryState(userState, category).SyncedAt : null;
+            var state = TryGetUserState(file, userId, out var userState) ? GetCategoryState(userState, category) : new CategoryState();
+            return (new Dictionary<string, SeenCopy>(state.Seen, StringComparer.Ordinal), new Dictionary<string, QueuedChange>(state.Queue, StringComparer.Ordinal), state.SyncedAt);
         }
         finally
         {
@@ -99,179 +101,21 @@ public sealed class SyncStateStore : IDisposable
     }
 
     /// <summary>
-    /// Sets the incremental-pull cursor for a category.
+    /// Saves changes to the state of the watched or ratings sync.
     /// </summary>
     /// <param name="userId">The Jellyfin user.</param>
     /// <param name="category">The sync category.</param>
-    /// <param name="timestamp">The new cursor value.</param>
+    /// <param name="changes">The changes.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A task representing the asynchronous operation.</returns>
-    public async Task SetSyncedAtAsync(Guid userId, SyncCategory category, string timestamp, CancellationToken cancellationToken)
+    internal async Task SaveSyncStateAsync(Guid userId, SyncCategory category, StateChanges changes, CancellationToken cancellationToken)
     {
-        await MutateAsync(
-            file => GetCategoryState(GetOrCreateUserState(file, userId), category).SyncedAt = timestamp,
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Gets whether a full pull held removals for the next trusted run.
-    /// </summary>
-    /// <param name="userId">The Jellyfin user.</param>
-    /// <param name="category">The sync category.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>True if a full reconcile is pending.</returns>
-    public async Task<bool> GetFullReconcilePendingAsync(Guid userId, SyncCategory category, CancellationToken cancellationToken)
-    {
-        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            var file = await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
-            return TryGetUserState(file, userId, out var userState) && GetCategoryState(userState, category).FullReconcilePending;
-        }
-        finally
-        {
-            _lock.Release();
-        }
-    }
-
-    /// <summary>
-    /// Sets whether a full pull held removals for the next trusted run.
-    /// </summary>
-    /// <param name="userId">The Jellyfin user.</param>
-    /// <param name="category">The sync category.</param>
-    /// <param name="pending">Whether a full reconcile is pending.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>A task representing the asynchronous operation.</returns>
-    public async Task SetFullReconcilePendingAsync(Guid userId, SyncCategory category, bool pending, CancellationToken cancellationToken)
-    {
-        await MutateAsync(
-            file => GetCategoryState(GetOrCreateUserState(file, userId), category).FullReconcilePending = pending,
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Gets the items a pull couldn't apply, for the next pull to retry alone.
-    /// </summary>
-    /// <param name="userId">The Jellyfin user.</param>
-    /// <param name="category">The sync category.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>A copy of the retry items, keyed by canonical id.</returns>
-    public async Task<Dictionary<string, RetryItem>> GetRetryItemsAsync(Guid userId, SyncCategory category, CancellationToken cancellationToken)
-    {
-        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            var file = await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
-            return TryGetUserState(file, userId, out var userState)
-                ? new Dictionary<string, RetryItem>(GetCategoryState(userState, category).RetryItems, StringComparer.Ordinal)
-                : new Dictionary<string, RetryItem>(StringComparer.Ordinal);
-        }
-        finally
-        {
-            _lock.Release();
-        }
-    }
-
-    /// <summary>
-    /// Adds items a pull couldn't apply, for the next pull to retry alone.
-    /// </summary>
-    /// <param name="userId">The Jellyfin user.</param>
-    /// <param name="category">The sync category.</param>
-    /// <param name="items">The items, keyed by canonical id.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>A task representing the asynchronous operation.</returns>
-    public async Task AddRetryItemsAsync(Guid userId, SyncCategory category, IReadOnlyDictionary<string, RetryItem> items, CancellationToken cancellationToken)
-    {
-        if (items.Count == 0)
-        {
-            return;
-        }
-
         await MutateAsync(
             file =>
             {
                 var state = GetCategoryState(GetOrCreateUserState(file, userId), category);
-                foreach (var (key, item) in items)
-                {
-                    state.RetryItems[key] = item;
-                }
-            },
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Removes the retry items a retry handled -- just those, so one added
-    /// meanwhile stays.
-    /// </summary>
-    /// <param name="userId">The Jellyfin user.</param>
-    /// <param name="category">The sync category.</param>
-    /// <param name="keys">The canonical ids to remove.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>A task representing the asynchronous operation.</returns>
-    public async Task RemoveRetryItemsAsync(Guid userId, SyncCategory category, IReadOnlyCollection<string> keys, CancellationToken cancellationToken)
-    {
-        if (keys.Count == 0)
-        {
-            return;
-        }
-
-        await MutateAsync(
-            file =>
-            {
-                var state = GetCategoryState(GetOrCreateUserState(file, userId), category);
-                foreach (var key in keys)
-                {
-                    state.RetryItems.Remove(key);
-                }
-            },
-            cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
-    /// Gets the items MDBList answered not_found for when they were pushed.
-    /// </summary>
-    /// <param name="userId">The Jellyfin user.</param>
-    /// <param name="category">The sync category.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>A copy of their canonical ids.</returns>
-    public async Task<HashSet<string>> GetUnmatchedAsync(Guid userId, SyncCategory category, CancellationToken cancellationToken)
-    {
-        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            var file = await EnsureLoadedAsync(cancellationToken).ConfigureAwait(false);
-            return TryGetUserState(file, userId, out var userState)
-                ? new HashSet<string>(GetCategoryState(userState, category).Unmatched, StringComparer.Ordinal)
-                : new HashSet<string>(StringComparer.Ordinal);
-        }
-        finally
-        {
-            _lock.Release();
-        }
-    }
-
-    /// <summary>
-    /// Records which pushed items MDBList answered not_found for, and which it found.
-    /// </summary>
-    /// <param name="userId">The Jellyfin user.</param>
-    /// <param name="category">The sync category.</param>
-    /// <param name="added">Canonical ids MDBList couldn't identify.</param>
-    /// <param name="removed">Canonical ids MDBList identified.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>A task representing the asynchronous operation.</returns>
-    public async Task UpdateUnmatchedAsync(Guid userId, SyncCategory category, IReadOnlyCollection<string> added, IReadOnlyCollection<string> removed, CancellationToken cancellationToken)
-    {
-        if (added.Count == 0 && removed.Count == 0)
-        {
-            return;
-        }
-
-        await MutateAsync(
-            file =>
-            {
-                var state = GetCategoryState(GetOrCreateUserState(file, userId), category);
-                state.Unmatched.ExceptWith(removed);
-                state.Unmatched.UnionWith(added);
+                changes.Apply(state.Seen, state.Queue);
+                state.SyncedAt = changes.SyncedAt ?? state.SyncedAt;
             },
             cancellationToken).ConfigureAwait(false);
     }
@@ -501,19 +345,19 @@ public sealed class SyncStateStore : IDisposable
             {
                 using var stream = File.OpenRead(_filePath);
                 var loaded = await JsonSerializer.DeserializeAsync<SyncStateFile>(stream, SerializerOptions, cancellationToken).ConfigureAwait(false);
-                return loaded ?? new SyncStateFile();
+                return (loaded ?? new SyncStateFile()).Migrated();
             }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
             {
                 // No file yet: the first sync
-                return new SyncStateFile();
+                return new SyncStateFile().Migrated();
             }
             catch (JsonException)
             {
                 // Not state at all: kept aside for a look, and the next sync
                 // starts over from MDBList
                 MoveAside();
-                return new SyncStateFile();
+                return new SyncStateFile().Migrated();
             }
             catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < ReadAttempts)
             {

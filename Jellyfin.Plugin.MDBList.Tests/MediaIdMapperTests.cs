@@ -23,13 +23,13 @@ public class MediaIdMapperTests
     }
 
     [Fact]
-    public void MapMovieIds_IgnoresTvdb()
+    public void MapMovieIds_IncludesTvdb()
     {
         var providerIds = new Dictionary<string, string> { ["Tvdb"] = "12345" };
 
         var ids = MediaIdMapper.MapMovieIds(providerIds);
 
-        Assert.Null(ids.Tvdb);
+        Assert.Equal(12345, ids.Tvdb);
     }
 
     [Fact]

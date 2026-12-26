@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.MDBList.Sync;
+using MdbListSync;
 using Xunit;
 
 namespace Jellyfin.Plugin.MDBList.Tests;
@@ -36,21 +37,21 @@ public sealed class SyncStateStoreTests : IDisposable
 
         var userId = Guid.NewGuid();
         var store = SyncStateStore.ForFile(FilePath);
-        await store.SetSyncedAtAsync(userId, SyncCategory.Watched, "2026-11-17T00:00:00Z", CancellationToken.None);
+        await store.SaveSyncStateAsync(userId, SyncCategory.Watched, new StateChanges { SyncedAt = "2026-11-17T00:00:00Z" }, CancellationToken.None);
 
         // Read as empty, the next change would be saved over what was synced
         File.SetUnixFileMode(FilePath, UnixFileMode.None);
         try
         {
             // A fresh store, as after a restart: it loads the file first
-            await Assert.ThrowsAnyAsync<Exception>(() => SyncStateStore.ForFile(FilePath).SetSyncedAtAsync(Guid.NewGuid(), SyncCategory.Ratings, "2026-11-18T00:00:00Z", CancellationToken.None));
+            await Assert.ThrowsAnyAsync<Exception>(() => SyncStateStore.ForFile(FilePath).SaveSyncStateAsync(Guid.NewGuid(), SyncCategory.Ratings, new StateChanges { SyncedAt = "2026-11-18T00:00:00Z" }, CancellationToken.None));
         }
         finally
         {
             File.SetUnixFileMode(FilePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
 
-        Assert.Equal("2026-11-17T00:00:00Z", await SyncStateStore.ForFile(FilePath).GetSyncedAtAsync(userId, SyncCategory.Watched, CancellationToken.None));
+        Assert.Equal("2026-11-17T00:00:00Z", (await SyncStateStore.ForFile(FilePath).GetSyncStateAsync(userId, SyncCategory.Watched, CancellationToken.None)).SyncedAt);
     }
 
     [Fact]
@@ -60,7 +61,7 @@ public sealed class SyncStateStoreTests : IDisposable
         await File.WriteAllTextAsync(FilePath, "{\"Users\": {");
 
         var store = SyncStateStore.ForFile(FilePath);
-        Assert.Null(await store.GetSyncedAtAsync(Guid.NewGuid(), SyncCategory.Watched, CancellationToken.None));
+        Assert.Null((await store.GetSyncStateAsync(Guid.NewGuid(), SyncCategory.Watched, CancellationToken.None)).SyncedAt);
 
         var aside = Assert.Single(Directory.GetFiles(_directory, "sync_state.json.corrupt-*"));
         Assert.Equal("{\"Users\": {", await File.ReadAllTextAsync(aside));

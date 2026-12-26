@@ -7,6 +7,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
@@ -248,6 +249,34 @@ public class MDBListApiClient
     }
 
     /// <summary>
+    /// Asks what MDBList has for some titles.
+    /// </summary>
+    /// <param name="accessToken">A valid MDBList access token.</param>
+    /// <param name="mediatype">"movie" or "episode".</param>
+    /// <param name="provider">"imdb" (movies only), "tmdb" or "tvdb".</param>
+    /// <param name="ids">Their ids from that provider, an episode's its own; at most 100.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>Those MDBList knows, also if not watched or rated.</returns>
+    public async Task<SyncStateResult> FetchSyncStateAsync(string accessToken, string mediatype, string provider, IReadOnlyCollection<string> ids, CancellationToken cancellationToken)
+    {
+        return await RequestAsync<SyncStateResult>(accessToken, HttpMethod.Post, $"/sync/state/{mediatype}/{provider}", null, new { ids }, cancellationToken)
+            .ConfigureAwait(false) ?? new SyncStateResult();
+    }
+
+    internal async Task<JsonObject> WriteBatchAsync(string accessToken, string endpoint, JsonObject payload, CancellationToken cancellationToken)
+    {
+        var body = await PushSyncItemsAsync(accessToken, endpoint, payload, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return JsonNode.Parse(body) as JsonObject ?? throw new MDBListApiException($"Invalid write result for {endpoint}");
+        }
+        catch (JsonException ex)
+        {
+            throw new MDBListApiException($"Invalid write result for {endpoint}", ex);
+        }
+    }
+
+    /// <summary>
     /// Pushes a sync payload (add or remove) to a /sync/* POST endpoint.
     /// </summary>
     /// <param name="accessToken">A valid MDBList access token.</param>
@@ -339,8 +368,9 @@ public class MDBListApiClient
             {
                 response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
             }
-            catch (HttpRequestException ex)
+            catch (Exception ex) when (ex is HttpRequestException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
             {
+                // The latter is a timeout
                 throw new MDBListApiException(ex.Message, ex);
             }
 

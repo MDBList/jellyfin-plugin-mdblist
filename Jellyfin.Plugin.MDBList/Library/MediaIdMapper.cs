@@ -15,27 +15,27 @@ namespace Jellyfin.Plugin.MDBList.Library;
 public static class MediaIdMapper
 {
     /// <summary>
-    /// Maps a movie's provider ids (no tvdb -- not in MDBList's movie id set).
+    /// Maps a movie's provider ids.
     /// </summary>
     /// <param name="providerIds">The item's <c>ProviderIds</c>.</param>
     /// <returns>The mapped <see cref="MediaIds"/>.</returns>
     public static MediaIds MapMovieIds(IReadOnlyDictionary<string, string>? providerIds)
     {
-        return Map(providerIds, includeTvdb: false);
+        return Map(providerIds);
     }
 
     /// <summary>
-    /// Maps a show's provider ids (includes tvdb). Also used for an
-    /// episode's own provider ids -- the mapping is identical.
+    /// Maps a show's provider ids. Also used for an episode's own provider
+    /// ids -- the mapping is identical.
     /// </summary>
     /// <param name="providerIds">The show's (or episode's) <c>ProviderIds</c>.</param>
     /// <returns>The mapped <see cref="MediaIds"/>.</returns>
     public static MediaIds MapShowIds(IReadOnlyDictionary<string, string>? providerIds)
     {
-        return Map(providerIds, includeTvdb: true);
+        return Map(providerIds);
     }
 
-    private static MediaIds Map(IReadOnlyDictionary<string, string>? providerIds, bool includeTvdb)
+    private static MediaIds Map(IReadOnlyDictionary<string, string>? providerIds)
     {
         var ids = new MediaIds();
         if (providerIds is null)
@@ -63,7 +63,7 @@ public static class MediaIdMapper
 
                     break;
                 case "TVDB":
-                    if (includeTvdb && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var tvdb))
+                    if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var tvdb))
                     {
                         ids.Tvdb = tvdb;
                     }

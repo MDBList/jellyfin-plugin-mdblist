@@ -26,4 +26,10 @@ public class SyncMovieEntry
     /// </summary>
     [JsonPropertyName("rating")]
     public int? Rating { get; set; }
+
+    /// <summary>
+    /// Gets or sets when it was rated.
+    /// </summary>
+    [JsonPropertyName("rated_at")]
+    public string? RatedAt { get; set; }
 }

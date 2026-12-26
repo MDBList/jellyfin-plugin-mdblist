@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Jellyfin.Data.Enums;
 using Jellyfin.Database.Implementations.Entities;
 using MediaBrowser.Controller.Entities;
@@ -199,11 +200,10 @@ public class LibrarySnapshot
     }
 
     /// <summary>
-    /// Adds one item, indexed by its ids -- for tests, which can't build a
-    /// snapshot from a live library.
+    /// Adds one item, indexed by its ids.
     /// </summary>
     /// <param name="record">The item.</param>
-    internal void AddForTests(SnapshotItem record)
+    internal void Add(SnapshotItem record)
     {
         if (record.Type == "movie")
         {
@@ -243,35 +243,14 @@ public class LibrarySnapshot
 
         foreach (var item in libraryManager.GetItemList(query))
         {
-            var ids = MediaIdMapper.MapMovieIds(item.ProviderIds);
-            if (ids.IsEmpty)
+            var record = Records(item, userDataManager.GetUserData(user, item)).SingleOrDefault();
+            if (record is null)
             {
                 UnmappableMovieCount++;
                 continue;
             }
 
-            var userData = userDataManager.GetUserData(user, item);
-            var record = new SnapshotItem
-            {
-                Type = "movie",
-                ItemId = item.Id,
-                Title = item.Name,
-                Ids = ids,
-                Played = userData?.Played ?? false,
-                PlayCount = userData?.PlayCount ?? 0,
-                LastPlayedDate = userData?.LastPlayedDate,
-                PlaybackPositionTicks = userData?.PlaybackPositionTicks ?? 0,
-                Rating = userData?.Rating,
-                DateCreated = item.DateCreated,
-                DateLastSaved = item.DateLastSaved,
-                DateModified = item.DateModified,
-            };
-
-            _movies.Add(record);
-            foreach (var key in ItemKeys.AllMovieIndexKeys(ids))
-            {
-                _movieIndex[key] = record;
-            }
+            Add(record);
         }
     }
 
@@ -287,80 +266,78 @@ public class LibrarySnapshot
 
         foreach (var item in libraryManager.GetItemList(query))
         {
-            if (item is not Episode episode || episode.Series is null
-                || episode.ParentIndexNumber is null || episode.IndexNumber is null)
+            var records = Records(item, userDataManager.GetUserData(user, item));
+            if (records.Count == 0)
             {
                 UnmappableEpisodeCount++;
                 continue;
             }
 
-            var showIds = MediaIdMapper.MapShowIds(episode.Series.ProviderIds);
-            if (showIds.IsEmpty)
-            {
-                UnmappableEpisodeCount++;
-                continue;
-            }
-
-            var userData = userDataManager.GetUserData(user, episode);
-            var season = episode.ParentIndexNumber;
-            var startNumber = episode.IndexNumber.Value;
-
-            // The file's own provider ids (if any) describe one specific
-            // episode, even when IndexNumberEnd below covers a range (a
-            // multi-episode file) -- only meaningful for the first number
-            // in that range, not indexed per-number like the show-id keys.
-            var episodeIds = MediaIdMapper.MapShowIds(episode.ProviderIds);
-
-            // A multi-episode file (IndexNumberEnd set) covers a numeric
-            // range -- register one record per number so each syncs
-            // independently, matching how MDBList tracks watched/rated
-            // state per episode number, not per file.
-            // A misparsed name can set an absurd end (seen: 6-4,079,526), so
-            // an implausible range falls back to a single episode.
-            var (endNumber, rangeRejected) = ResolveEpisodeRangeEnd(startNumber, episode.IndexNumberEnd);
-            if (rangeRejected)
+            var episode = (Episode)item;
+            if (ResolveEpisodeRangeEnd(episode.IndexNumber!.Value, episode.IndexNumberEnd).Rejected)
             {
                 _suspectEpisodeRanges.Add(
-                    $"'{episode.Series.Name}' S{season}E{startNumber}-E{episode.IndexNumberEnd} ('{episode.Name}', {episode.Path})");
+                    $"'{episode.Series.Name}' S{episode.ParentIndexNumber}E{episode.IndexNumber}-E{episode.IndexNumberEnd} ('{episode.Name}', {episode.Path})");
             }
 
-            RegisterSeasonEpisode(showIds, season, endNumber);
-
-            for (var number = startNumber; number <= endNumber; number++)
+            RegisterSeasonEpisode(records[0].Ids, records[0].Season, records[^1].EpisodeNumber!.Value);
+            foreach (var record in records)
             {
-                var record = new SnapshotItem
-                {
-                    Type = "episode",
-                    ItemId = episode.Id,
-                    Title = episode.Name,
-                    Ids = showIds,
-                    EpisodeIds = number == startNumber && !episodeIds.IsEmpty ? episodeIds : null,
-                    Season = season,
-                    EpisodeNumber = number,
-                    Played = userData?.Played ?? false,
-                    PlayCount = userData?.PlayCount ?? 0,
-                    LastPlayedDate = userData?.LastPlayedDate,
-                    PlaybackPositionTicks = userData?.PlaybackPositionTicks ?? 0,
-                    Rating = userData?.Rating,
-                    DateCreated = episode.DateCreated,
-                    DateLastSaved = episode.DateLastSaved,
-                    DateModified = episode.DateModified,
-                };
-
-                _episodes.Add(record);
-                foreach (var key in ItemKeys.AllEpisodeIndexKeys(showIds, season, number))
-                {
-                    _episodeIndex[key] = record;
-                }
-
-                if (number == startNumber && !episodeIds.IsEmpty)
-                {
-                    foreach (var key in ItemKeys.AllEpisodeIdIndexKeys(episodeIds))
-                    {
-                        _episodeIndex[key] = record;
-                    }
-                }
+                Add(record);
             }
         }
+    }
+
+    /// <summary>
+    /// A library item's state: one record for a movie, and one for each episode
+    /// in a file, as MDBList tracks episodes, not files. None without the ids or
+    /// numbers to find it by.
+    /// </summary>
+    /// <param name="item">The movie or episode.</param>
+    /// <param name="userData">The user's data for it.</param>
+    /// <returns>The records.</returns>
+    internal static IReadOnlyList<SnapshotItem> Records(BaseItem item, UserItemData? userData)
+    {
+        if (item is not Episode episode)
+        {
+            var ids = MediaIdMapper.MapMovieIds(item.ProviderIds);
+            return ids.IsEmpty ? [] : [Record("movie", ids, null, null, null)];
+        }
+
+        if (episode.Series is null || episode.ParentIndexNumber is null || episode.IndexNumber is not { } start)
+        {
+            return [];
+        }
+
+        var showIds = MediaIdMapper.MapShowIds(episode.Series.ProviderIds);
+
+        // The file's own provider ids (if any) describe one specific episode,
+        // the first, even when IndexNumberEnd makes it cover several
+        var episodeIds = MediaIdMapper.MapShowIds(episode.ProviderIds);
+
+        // A misparsed name can set an absurd end (seen: 6-4,079,526), so an
+        // implausible range falls back to a single episode.
+        var (end, _) = ResolveEpisodeRangeEnd(start, episode.IndexNumberEnd);
+        return showIds.IsEmpty ? [] : Enumerable.Range(start, end - start + 1)
+            .Select(number => Record("episode", showIds, number == start && !episodeIds.IsEmpty ? episodeIds : null, episode.ParentIndexNumber, number)).ToList();
+
+        SnapshotItem Record(string type, Api.Models.MediaIds ids, Api.Models.MediaIds? ownIds, int? season, int? number) => new()
+        {
+            Type = type,
+            ItemId = item.Id,
+            Title = item.Name,
+            Ids = ids,
+            EpisodeIds = ownIds,
+            Season = season,
+            EpisodeNumber = number,
+            Played = userData?.Played ?? false,
+            PlayCount = userData?.PlayCount ?? 0,
+            LastPlayedDate = userData?.LastPlayedDate,
+            PlaybackPositionTicks = userData?.PlaybackPositionTicks ?? 0,
+            Rating = userData?.Rating,
+            DateCreated = item.DateCreated,
+            DateLastSaved = item.DateLastSaved,
+            DateModified = item.DateModified,
+        };
     }
 }

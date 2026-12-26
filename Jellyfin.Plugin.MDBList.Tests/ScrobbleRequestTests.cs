@@ -21,6 +21,17 @@ public class ScrobbleRequestTests
     };
 
     [Fact]
+    public void Movie_IsNotScrobbledByTvdbId()
+    {
+        var movie = TheMatrix();
+        movie.ProviderIds["Tvdb"] = "169";
+        Assert.Null(PlaybackScrobbleService.BuildScrobbleRequest(movie, 0, playedToCompletion: false)!.Movie!.Ids!.Tvdb);
+
+        movie.ProviderIds = new Dictionary<string, string> { ["Tvdb"] = "169" };
+        Assert.Null(PlaybackScrobbleService.BuildScrobbleRequest(movie, 0, playedToCompletion: false));
+    }
+
+    [Fact]
     public void Request_NamesThePlayer()
     {
         var request = PlaybackScrobbleService.BuildScrobbleRequest(TheMatrix(), 30L * 60 * 10_000_000, playedToCompletion: false);

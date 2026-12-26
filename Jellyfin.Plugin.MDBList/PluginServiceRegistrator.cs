@@ -20,8 +20,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<SyncStateStore>();
         serviceCollection.AddSingleton<SyncOrchestrator>();
         serviceCollection.AddSingleton<SyncPayloadBuilder>();
-        serviceCollection.AddSingleton<WatchedSync>();
-        serviceCollection.AddSingleton<RatingsSync>();
+        serviceCollection.AddSingleton<TwoWaySync>();
         serviceCollection.AddSingleton<CollectionSync>();
         serviceCollection.AddSingleton<Library.MediaInfoReader>();
         serviceCollection.AddSingleton<LiveSyncService>();

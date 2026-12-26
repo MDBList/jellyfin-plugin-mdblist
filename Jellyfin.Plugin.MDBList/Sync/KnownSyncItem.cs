@@ -1,6 +1,8 @@
 using System.Collections.Generic;
+using System.Globalization;
 using Jellyfin.Plugin.MDBList.Api.Models;
 using Jellyfin.Plugin.MDBList.Library;
+using MdbListSync;
 
 namespace Jellyfin.Plugin.MDBList.Sync;
 
@@ -41,12 +43,12 @@ public class KnownSyncItem
     public int? Episode { get; set; }
 
     /// <summary>
-    /// Gets or sets when this item was last watched (watched category only).
+    /// Gets or sets when this item was last watched. Up to 1.0.0.24.
     /// </summary>
     public string? WatchedAt { get; set; }
 
     /// <summary>
-    /// Gets or sets the rating (ratings category only).
+    /// Gets or sets the rating. Up to 1.0.0.24.
     /// </summary>
     public int? Rating { get; set; }
 
@@ -64,33 +66,25 @@ public class KnownSyncItem
     public IReadOnlyList<MediaCopy>? Copies { get; set; }
 
     /// <summary>
-    /// Gets or sets when the item was first found gone from the library (UTC,
-    /// ISO 8601), or null while it's there. Watched and ratings only: MDBList
-    /// keeps such an item, and it isn't sent again if it returns unchanged.
-    /// </summary>
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public string? MissingSince { get; set; }
-
-    /// <summary>
-    /// Gets or sets a value indicating whether the item was seen in the library
-    /// unwatched/unrated, and its removal from MDBList is still to be sent --
-    /// also if its file is deleted first. Watched and ratings only.
+    /// Gets or sets a value indicating whether a watch or rating was cleared in
+    /// the library and its removal from MDBList was still to be sent. Up to 1.0.0.24.
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool RemovalPending { get; set; }
 
     /// <summary>
-    /// Copies the item with other library marks; stored items are shared, so
-    /// they're never changed in place.
+    /// The item with what it had, as a change of the two-way sync.
     /// </summary>
-    /// <param name="missingSince">See <see cref="MissingSince"/>.</param>
-    /// <param name="removalPending">See <see cref="RemovalPending"/>.</param>
-    /// <returns>The copy.</returns>
-    internal KnownSyncItem WithMarks(string? missingSince, bool removalPending)
+    /// <param name="syncedAt">When it was last synced.</param>
+    /// <returns>The change.</returns>
+    internal QueuedChange ToChange(string? syncedAt) => new()
     {
-        var copy = (KnownSyncItem)MemberwiseClone();
-        copy.MissingSince = missingSince;
-        copy.RemovalPending = removalPending;
-        return copy;
-    }
+        Type = Type,
+        Ids = Ids.ToDictionary(),
+        Season = Season,
+        Episode = Episode,
+        EpisodeIds = EpisodeIds?.ToDictionary() ?? new Dictionary<string, string>(),
+        Value = Rating?.ToString(CultureInfo.InvariantCulture) ?? WatchedAt ?? string.Empty,
+        At = TitleRules.Date(syncedAt),
+    };
 }

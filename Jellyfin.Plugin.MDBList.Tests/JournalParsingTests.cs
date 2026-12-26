@@ -9,7 +9,7 @@ namespace Jellyfin.Plugin.MDBList.Tests;
 /// Deserializes raw /sync/journal wire-format JSON, the same shape
 /// api.mdblist's SyncJournalView returns, without any HTTP call --
 /// specifically covers the value_at/action_at distinction (a real bug once:
-/// see WatchedSync.PullIncrementalAsync's remoteAt fallback) and the
+/// see TwoWaySync.ToChanges) and the
 /// requires_full_sync early-exit flag.
 /// </summary>
 public class JournalParsingTests

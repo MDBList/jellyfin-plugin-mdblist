@@ -1,43 +1,62 @@
-using System;
 using System.Collections.Generic;
+using System.Linq;
+using MdbListSync;
 
 namespace Jellyfin.Plugin.MDBList.Sync;
 
 /// <summary>
-/// One category's persisted sync state for one user: the incremental-pull
-/// cursor and the last-pushed known-items map.
+/// One category's persisted sync state for one user.
 /// </summary>
 public class CategoryState
 {
     /// <summary>
-    /// Gets or sets the cursor to resume an incremental pull from -- null
-    /// means no pull has ever succeeded, so the next pull must be a full one.
+    /// Gets or sets the time the next read of MDBList's changes starts from --
+    /// null means no sync ever finished, so the next one reads the full list.
     /// </summary>
     public string? SyncedAt { get; set; }
 
     /// <summary>
-    /// Gets or sets a value indicating whether a full pull held removals the
-    /// trigger couldn't apply -- the next trusted pull then runs a full
-    /// reconcile instead of an incremental one.
+    /// Gets what each library item had when last seen, watched and ratings only.
     /// </summary>
-    public bool FullReconcilePending { get; set; }
+    public Dictionary<string, SeenCopy> Seen { get; } = new();
 
     /// <summary>
-    /// Gets the last-pushed identity + value for every known item, keyed by
-    /// canonical id (see <see cref="Library.ItemKeys"/>).
+    /// Gets the changes made in Jellyfin that MDBList doesn't have yet.
+    /// </summary>
+    public Dictionary<string, QueuedChange> Queue { get; } = new();
+
+    /// <summary>
+    /// Gets the last-pushed identity + value for every item of the collection,
+    /// keyed by canonical id (see <see cref="Library.ItemKeys"/>). Up to
+    /// 1.0.0.24 also of watched and rated ones.
     /// </summary>
     public Dictionary<string, KnownSyncItem> KnownItems { get; } = new();
 
     /// <summary>
-    /// Gets the items a pull couldn't apply, keyed by canonical id, for the
-    /// next pull to retry on their own.
+    /// Turns the known items of 1.0.0.24 and earlier -- what was last sent or
+    /// pulled, without which library item had it -- into items seen. As no
+    /// library item has their key, the next sync asks MDBList about all.
+    /// Removals still to be sent are queued, but not very many: the older
+    /// version was holding those back.
     /// </summary>
-    public Dictionary<string, RetryItem> RetryItems { get; } = new();
+    internal void MigrateKnownItems()
+    {
+        var removals = KnownItems.Values.Count(item => item.RemovalPending) <= TitleRules.RemovalLimit(KnownItems.Count);
+        foreach (var item in KnownItems.Values)
+        {
+            var change = item.ToChange(SyncedAt);
+            if (TitleRules.Key(change) is not { } title)
+            {
+                continue;
+            }
 
-    /// <summary>
-    /// Gets the canonical ids of items MDBList answered not_found for when
-    /// they were pushed: it can't list them, so their absence from its list
-    /// says nothing.
-    /// </summary>
-    public HashSet<string> Unmatched { get; } = new(StringComparer.Ordinal);
+            Seen[title] = new SeenCopy(title, change.Value);
+            if (removals && item.RemovalPending)
+            {
+                Queue[change.Key] = QueuedChange.Of(change, null, change.At);
+            }
+        }
+
+        KnownItems.Clear();
+    }
 }

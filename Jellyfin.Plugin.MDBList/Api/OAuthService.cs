@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
@@ -139,6 +140,20 @@ public class OAuthService : IDisposable
 
         if (!string.IsNullOrEmpty(token.AccessToken))
         {
+            // A new link, maybe to another MDBList account: whatever sync state
+            // is still there (a disconnect that couldn't clear it) belongs to
+            // the old one. Before the tokens are saved, so nothing syncs
+            // against it, and if it fails the user stays disconnected.
+            try
+            {
+                await _stateStore.ResetUserAsync(jellyfinUserId, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogError(ex, "MDBList: not connected, the old sync state couldn't be cleared");
+                return new PollResult { Status = "error", Message = "Could not connect: the plugin's sync state file can't be accessed. Please try again." };
+            }
+
             await SaveTokensAsync(jellyfinUserId, token, cancellationToken).ConfigureAwait(false);
             return new PollResult { Status = "authorized" };
         }
@@ -228,8 +243,17 @@ public class OAuthService : IDisposable
         // A reconnect (same or different MDBList account) must not resume
         // against the previous account's cursors/known-items -- wipe this
         // user's sync bookkeeping so the next run is a clean full resync.
-        await _stateStore.ResetUserAsync(jellyfinUserId, cancellationToken).ConfigureAwait(false);
-        _logger.LogInformation("MDBList Sync: cleared sync state for user {UserId} on disconnect", jellyfinUserId);
+        try
+        {
+            await _stateStore.ResetUserAsync(jellyfinUserId, cancellationToken).ConfigureAwait(false);
+            _logger.LogInformation("MDBList Sync: cleared sync state for user {UserId} on disconnect", jellyfinUserId);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // E.g. the file is locked. The account is disconnected either way,
+            // and connecting one clears the state first (see PollTokenAsync).
+            _logger.LogWarning(ex, "MDBList Sync: sync state for user {UserId} not cleared on disconnect, it will be on the next connect", jellyfinUserId);
+        }
     }
 
     /// <summary>
