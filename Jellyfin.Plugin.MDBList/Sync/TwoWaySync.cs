@@ -160,7 +160,16 @@ public class TwoWaySync
             : rating > 0 ? rating.Value.ToString(CultureInfo.InvariantCulture) : null;
     }
 
-    private static SyncTitle ToTitle(string type, MediaIds? ids, int? season, int? episode, MediaIds? episodeIds)
+    /// <summary>
+    /// A title as MDBList describes it.
+    /// </summary>
+    /// <param name="type">"movie" or "episode".</param>
+    /// <param name="ids">The movie's ids, or the show's for an episode.</param>
+    /// <param name="season">The season number.</param>
+    /// <param name="episode">The episode number.</param>
+    /// <param name="episodeIds">The episode's own ids.</param>
+    /// <returns>The title.</returns>
+    internal static SyncTitle ToTitle(string type, MediaIds? ids, int? season, int? episode, MediaIds? episodeIds)
     {
         return new SyncTitle
         {

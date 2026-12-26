@@ -61,7 +61,7 @@ public sealed class DailySyncTests : IDisposable
         var client = new MDBListApiClient(http);
         _store = SyncStateStore.ForFile(Path.Combine(_directory, "sync_state.json"));
         _oauth = new OAuthService(http, client, _store, NullLogger<OAuthService>.Instance);
-        _orchestrator = new SyncOrchestrator(users, library, userData, tasks, _oauth, client, _store, new TwoWaySync(_store, client, library, userData, NullLogger<TwoWaySync>.Instance), null!, NullLogger<SyncOrchestrator>.Instance);
+        _orchestrator = new SyncOrchestrator(users, library, userData, tasks, _oauth, client, _store, new TwoWaySync(_store, client, library, userData, NullLogger<TwoWaySync>.Instance), null!, null!, NullLogger<SyncOrchestrator>.Instance);
     }
 
     public void Dispose()

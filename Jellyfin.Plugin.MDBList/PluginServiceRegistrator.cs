@@ -22,6 +22,7 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<SyncPayloadBuilder>();
         serviceCollection.AddSingleton<TwoWaySync>();
         serviceCollection.AddSingleton<CollectionSync>();
+        serviceCollection.AddSingleton<ResumeSync>();
         serviceCollection.AddSingleton<Library.MediaInfoReader>();
         serviceCollection.AddSingleton<LiveSyncService>();
         serviceCollection.AddSingleton<LibraryChangeDebouncer>();

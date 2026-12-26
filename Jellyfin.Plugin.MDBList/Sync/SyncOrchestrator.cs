@@ -37,6 +37,7 @@ public sealed class SyncOrchestrator : IDisposable
 
     private static readonly string[] WatchedActivityKeys = ["watched_at", "season_watched_at", "episode_watched_at"];
     private static readonly string[] RatingActivityKeys = ["rated_at"];
+    private static readonly string[] ResumeActivityKeys = ["paused_at", "episode_paused_at"];
 
     private static readonly TimeSpan FullSyncInterval = TimeSpan.FromHours(24);
 
@@ -53,6 +54,7 @@ public sealed class SyncOrchestrator : IDisposable
     private readonly SyncStateStore _stateStore;
     private readonly TwoWaySync _twoWaySync;
     private readonly CollectionSync _collectionSync;
+    private readonly ResumeSync _resumeSync;
     private readonly ILogger<SyncOrchestrator> _logger;
 
     /// <summary>
@@ -67,6 +69,7 @@ public sealed class SyncOrchestrator : IDisposable
     /// <param name="stateStore">Instance of the <see cref="SyncStateStore"/>.</param>
     /// <param name="twoWaySync">Instance of the <see cref="TwoWaySync"/>.</param>
     /// <param name="collectionSync">Instance of the <see cref="CollectionSync"/>.</param>
+    /// <param name="resumeSync">Instance of the <see cref="ResumeSync"/>.</param>
     /// <param name="logger">Instance of the <see cref="ILogger{SyncOrchestrator}"/> interface.</param>
     public SyncOrchestrator(
         IUserManager userManager,
@@ -78,6 +81,7 @@ public sealed class SyncOrchestrator : IDisposable
         SyncStateStore stateStore,
         TwoWaySync twoWaySync,
         CollectionSync collectionSync,
+        ResumeSync resumeSync,
         ILogger<SyncOrchestrator> logger)
     {
         _userManager = userManager;
@@ -89,6 +93,7 @@ public sealed class SyncOrchestrator : IDisposable
         _stateStore = stateStore;
         _twoWaySync = twoWaySync;
         _collectionSync = collectionSync;
+        _resumeSync = resumeSync;
         _logger = logger;
     }
 
@@ -283,6 +288,11 @@ public sealed class SyncOrchestrator : IDisposable
             }
 
             var summary = $"{watchedSummary}, {ratingsSummary}, {collectionSummary}";
+            if (config.ResumePointsEnabled)
+            {
+                summary += ", " + ResumeSummary(await _resumeSync.PullAsync(user, accessToken, snapshot, cancellationToken).ConfigureAwait(false));
+            }
+
             _logger.LogInformation("MDBList Sync: run complete - {Summary}", summary);
             await _stateStore.SetLastRunSummaryAsync(user.Id, summary, cancellationToken).ConfigureAwait(false);
 
@@ -433,6 +443,11 @@ public sealed class SyncOrchestrator : IDisposable
 
         var seen = await _stateStore.GetLastActivitiesSeenAsync(user.Id, cancellationToken).ConfigureAwait(false);
         var current = ToDictionary(activities);
+        if (!config.ResumePointsEnabled)
+        {
+            // Not seen, so that turning it on pulls them
+            Forget(current, ResumeActivityKeys);
+        }
 
         // journal_at covers removals (it doesn't say which category) --
         // confirmed against api.mdblist's removal endpoints, which only
@@ -445,7 +460,9 @@ public sealed class SyncOrchestrator : IDisposable
         var ratingsChanged = config.RatingsEnabled && (journalAdvanced || AnyBucketAdvanced(seen, current, RatingActivityKeys)
             || await _twoWaySync.HasQueuedAsync(SyncKind.Ratings, user.Id, cancellationToken).ConfigureAwait(false));
 
-        if (!watchedChanged && !ratingsChanged)
+        var resumeChanged = config.ResumePointsEnabled && AnyBucketAdvanced(seen, current, ResumeActivityKeys);
+
+        if (!watchedChanged && !ratingsChanged && !resumeChanged)
         {
             // Advance the watermark only when there's nothing to follow up
             // on. If a pull below fails, the watermark must stay put so
@@ -488,6 +505,17 @@ public sealed class SyncOrchestrator : IDisposable
             return false;
         }
 
+        if (resumeChanged)
+        {
+            var applied = await _resumeSync.PullAsync(user, accessToken, snapshot, cancellationToken).ConfigureAwait(false);
+            summaries.Add(ResumeSummary(applied));
+            if (applied is null)
+            {
+                // The next check tries these again, and only these
+                Forget(current, ResumeActivityKeys);
+            }
+        }
+
         var summary = "activity check: " + string.Join(", ", summaries);
         _logger.LogInformation("MDBList Sync: {Summary}", summary);
         await _stateStore.SetLastRunSummaryAsync(user.Id, summary, cancellationToken).ConfigureAwait(false);
@@ -525,6 +553,19 @@ public sealed class SyncOrchestrator : IDisposable
         return Plugin.Instance?.Configuration.Users.ToList() ?? [];
     }
 
+    private static string ResumeSummary(int? applied)
+    {
+        return applied is null ? "resume points failed, see log" : string.Create(CultureInfo.InvariantCulture, $"resume points {applied}");
+    }
+
+    private static void Forget(Dictionary<string, string> activities, string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            activities.Remove(key);
+        }
+    }
+
     private static bool AnyBucketAdvanced(Dictionary<string, string> seen, Dictionary<string, string> current, params string[] keys)
     {
         foreach (var key in keys)
@@ -551,6 +592,8 @@ public sealed class SyncOrchestrator : IDisposable
         AddIfPresent(dict, "journal_at", activities.JournalAt);
         AddIfPresent(dict, "collected_at", activities.CollectedAt);
         AddIfPresent(dict, "dropped_at", activities.DroppedAt);
+        AddIfPresent(dict, "paused_at", activities.PausedAt);
+        AddIfPresent(dict, "episode_paused_at", activities.EpisodePausedAt);
         AddIfPresent(dict, "server_time", activities.ServerTime);
         return dict;
     }

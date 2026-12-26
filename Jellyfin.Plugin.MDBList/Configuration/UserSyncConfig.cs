@@ -73,6 +73,12 @@ public class UserSyncConfig
     public bool CollectionMediaInfoEnabled { get; set; }
 
     /// <summary>
+    /// Gets or sets a value indicating whether positions paused at on other
+    /// devices are pulled from MDBList. Off by default.
+    /// </summary>
+    public bool ResumePointsEnabled { get; set; }
+
+    /// <summary>
     /// Gets or sets a value indicating whether a full sync run should follow
     /// a completed library scan -- port of Kodi's <c>sync.on_library_scan</c>
     /// setting. <see cref="Events.LibraryChangeDebouncer"/> already reacts to

@@ -524,6 +524,7 @@ public class StaleUserDataTests
             null!,
             null!,
             null!,
+            null!,
             NullLogger<SyncOrchestrator>.Instance);
     }
 

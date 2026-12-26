@@ -59,6 +59,19 @@ public class LastActivities
     public string? DroppedAt { get; set; }
 
     /// <summary>
+    /// Gets or sets when a movie's resume point last changed; a removed one moves
+    /// this and <see cref="EpisodePausedAt"/> both.
+    /// </summary>
+    [JsonPropertyName("paused_at")]
+    public string? PausedAt { get; set; }
+
+    /// <summary>
+    /// Gets or sets when an episode's resume point last changed.
+    /// </summary>
+    [JsonPropertyName("episode_paused_at")]
+    public string? EpisodePausedAt { get; set; }
+
+    /// <summary>
     /// Gets or sets the server's own watermark -- persist this as the next
     /// sync cursor instead of the device's own clock, which can drift.
     /// </summary>

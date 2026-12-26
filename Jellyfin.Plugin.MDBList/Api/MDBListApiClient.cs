@@ -145,6 +145,18 @@ public class MDBListApiClient
     }
 
     /// <summary>
+    /// Fetches /sync/playback -- every title paused partway. One page has them all.
+    /// </summary>
+    /// <param name="accessToken">A valid MDBList access token.</param>
+    /// <param name="cancellationToken">The cancellation token.</param>
+    /// <returns>The resume points.</returns>
+    public async Task<IReadOnlyList<PlaybackEntry>> FetchPlaybackAsync(string accessToken, CancellationToken cancellationToken)
+    {
+        return await RequestAsync<List<PlaybackEntry>>(accessToken, HttpMethod.Get, "/sync/playback", null, null, cancellationToken).ConfigureAwait(false)
+            ?? throw new MDBListApiException("Malformed response from /sync/playback");
+    }
+
+    /// <summary>
     /// Cursor-paginates a /sync/watched or /sync/ratings GET endpoint and
     /// merges every page's movies/episodes.
     /// </summary>
