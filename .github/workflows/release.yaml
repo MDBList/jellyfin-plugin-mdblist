@@ -21,6 +21,9 @@ jobs:
         with:
           dotnet-version: "9.0.x"
 
+      - name: Run tests
+        run: dotnet test Jellyfin.Plugin.MDBList.sln
+
       - name: Install JPRM
         run: pip install --user jprm
 
