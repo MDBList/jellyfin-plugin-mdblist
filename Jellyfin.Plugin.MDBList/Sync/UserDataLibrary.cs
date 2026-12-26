@@ -87,7 +87,7 @@ internal sealed class UserDataLibrary : ISyncLibrary
         // GetUserData can hand back Jellyfin's cached instance: what's changed
         // on it is put back if the save fails, or the cache would show it
         var data = _userDataManager.GetUserData(_user, item) ?? new UserItemData { Key = item.GetUserDataKeys().First() };
-        var (played, playCount, lastPlayed, rating) = (data.Played, data.PlayCount, data.LastPlayedDate, data.Rating);
+        var (played, playCount, lastPlayed, rating, position) = (data.Played, data.PlayCount, data.LastPlayedDate, data.Rating, data.PlaybackPositionTicks);
 
         // The decision was made on what the library had then: a change made
         // since is newer, and the next sync decides again. Narrows the window
@@ -116,12 +116,15 @@ internal sealed class UserDataLibrary : ISyncLibrary
             if (TitleRules.ParseDate(value) is { } watchedAt && !(lastPlayed > watchedAt))
             {
                 data.LastPlayedDate = watchedAt;
+
+                // Finished elsewhere: nothing left to continue here
+                data.PlaybackPositionTicks = 0;
             }
         }
 
         if (!UserDataWriter.TrySave(_userDataManager, _logger, _user, item, data))
         {
-            (data.Played, data.PlayCount, data.LastPlayedDate, data.Rating) = (played, playCount, lastPlayed, rating);
+            (data.Played, data.PlayCount, data.LastPlayedDate, data.Rating, data.PlaybackPositionTicks) = (played, playCount, lastPlayed, rating, position);
             return false;
         }
 

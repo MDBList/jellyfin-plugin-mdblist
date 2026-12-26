@@ -153,6 +153,23 @@ public class StaleUserDataTests
         Assert.True(env.LastSavedUserData.IsFavorite);
     }
 
+    [Theory]
+    [InlineData(-1, 0)]
+    [InlineData(1, 1000)]
+    public void ChangeWatched_ClearsThePositionUnlessPlayedHereSince(int playedHoursAfterTheWatch, long expected)
+    {
+        var itemId = Guid.NewGuid();
+        var user = CreateUser();
+        var item = CreateMovie(itemId, "Sample Movie");
+        var lastPlayed = CompletedTime.AddHours(playedHoursAfterTheWatch);
+        var env = new FakeJellyfinEnv(user, itemId, item, item);
+        env.SetInstanceUserData(item, new UserItemData { Key = itemId.ToString("N"), PlayCount = 1, PlaybackPositionTicks = 1000, LastPlayedDate = lastPlayed });
+
+        Assert.True(TryChange(env, user, SyncKind.Watched, Record(itemId, playCount: 1, lastPlayed: lastPlayed), TitleRules.Date(CompletedTime)));
+
+        Assert.Equal((true, expected), (env.LastSavedUserData!.Played, env.LastSavedUserData.PlaybackPositionTicks));
+    }
+
     public static TheoryData<Exception> SaveFailures => new()
     {
         new InvalidOperationException("duplicate key"),
