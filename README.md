@@ -30,8 +30,8 @@ an equivalent Kodi addon.
   only by that one or "Sync now". The "MDBList Sync" scheduled task has no
   schedule of its own: it's there to start one by hand
 - Resume points from MDBList (off by default): continue in Jellyfin what you
-  paused on another device. Checked every 15 minutes. Only the position of an
-  unwatched title is set, and only when it was paused after it was last played
+  paused on another device. Checked every 15 minutes. Only unwatched
+  titles get one, along with the date it was paused, and only when it was paused after it was last played
   in Jellyfin. Left out: anything under 5% in or shorter than 5 minutes, and
   files with several episodes. Clearing a resume point on MDBList doesn't
   clear it in Jellyfin

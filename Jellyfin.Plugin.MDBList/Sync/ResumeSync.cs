@@ -16,8 +16,8 @@ namespace Jellyfin.Plugin.MDBList.Sync;
 
 /// <summary>
 /// Pulls the positions titles were paused at on other devices (opt-in). Apart
-/// from the watched and ratings sync: it only ever sets the position of an
-/// unwatched title, and remembers nothing. Sending them is scrobbling's job.
+/// from the watched and ratings sync: it only ever sets the position and
+/// date of an unwatched title, and remembers nothing. Sending them is scrobbling's job.
 /// </summary>
 public class ResumeSync
 {
@@ -128,13 +128,15 @@ public class ResumeSync
         }
 
         var data = _userDataManager.GetUserData(user, item) ?? new UserItemData { Key = item.GetUserDataKeys().First() };
-        var position = data.PlaybackPositionTicks;
+        var (position, lastPlayed) = (data.PlaybackPositionTicks, data.LastPlayedDate);
         if (data.Played || data.LastPlayedDate >= pausedAt || Math.Abs((100.0 * position / runTime) - progress) <= Tolerance)
         {
             return false;
         }
 
+        // As if paused here: Continue Watching is sorted by the date
         data.PlaybackPositionTicks = (long)(runTime * progress / 100);
+        data.LastPlayedDate = pausedAt;
         if (UserDataWriter.TrySave(_userDataManager, _logger, user, item, data))
         {
             _logger.LogDebug("MDBList Sync: resume point of {Title} set to {Progress}%", item.Name, progress);
@@ -142,7 +144,7 @@ public class ResumeSync
         }
 
         // It can be Jellyfin's cached instance, which would show it
-        data.PlaybackPositionTicks = position;
+        (data.PlaybackPositionTicks, data.LastPlayedDate) = (position, lastPlayed);
         return false;
     }
 }
